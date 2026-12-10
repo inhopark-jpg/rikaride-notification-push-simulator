@@ -13,10 +13,16 @@ const BADGE_STYLE: Record<BadgeKind, string> = {
   service: 'bg-[#f2f4f8] text-[#121619]',
 }
 
-function BadgeCapsule({ kind, text }: { kind: BadgeKind; text: string }) {
+/** md: 알림 목록, sm: 중요 공지 바텀시트 (Figma badge-capsule size=sm) */
+const BADGE_SIZE = {
+  md: 'px-[8px] py-[2px] text-[14px] leading-[22px]',
+  sm: 'px-[6px] py-[2px] text-[12px] leading-[19px]',
+}
+
+export function BadgeCapsule({ kind, text, size = 'md' }: { kind: BadgeKind; text: string; size?: 'md' | 'sm' }) {
   return (
     <span
-      className={`flex min-w-[10px] shrink-0 items-center justify-center whitespace-nowrap rounded-full px-[8px] py-[2px] text-center text-[14px] font-normal leading-[22px] ${BADGE_STYLE[kind]}`}
+      className={`flex min-w-[10px] shrink-0 items-center justify-center whitespace-nowrap rounded-full text-center font-normal ${BADGE_SIZE[size]} ${BADGE_STYLE[kind]}`}
     >
       {text}
     </span>

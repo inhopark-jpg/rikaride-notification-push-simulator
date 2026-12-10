@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Checkmark,
   Close,
   Location,
   LocationCurrent,
@@ -23,14 +24,15 @@ import {
   Van,
   WarningAlt,
 } from '@carbon/icons-react'
-import { createContext, useContext, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import type { ComponentType, PointerEvent, ReactNode } from 'react'
 import { layoutCtas } from '../domain/ctaLayout'
 import type { CtaSpan } from '../domain/ctaLayout'
 import type { City, Notice, Service } from '../domain/types'
 import type { Card, NotificationEntry } from '../domain/visibility'
 import appIcon from '../assets/RIKARIDE-AppIcon-Square-Light.png'
-import { NotificationListItem } from './NotificationListItem'
+import { formatPopupDate } from '../domain/format'
+import { BadgeCapsule, NotificationListItem } from './NotificationListItem'
 
 type Icon = ComponentType<{ size?: number | string; className?: string }>
 
@@ -552,16 +554,53 @@ export function LandingScreen({
 }
 
 // ── 팝업 ───────────────────────────────────────────────────
+// Figma SSoT: RIKARIDE - Rider App > 중요 공지 바텀시트
+//   critical-notification-bottomsheet (node 18587:152173), notification-bottomsheet-bottom-bar (node 18587:133375)
 
 export interface PopupItem {
   notice: Notice
+  /** 알림 센터 list item과 같은 배지 */
+  badges: NotificationEntry['badges']
   /** 마우스를 올리면 보이는 팝업 조건 체크리스트 */
   tooltip: string
 }
 
+/** 접힌 / 펼친 바텀시트 최대 높이 (Figma: 844 화면에서 591 / 788) */
+const SHEET_COLLAPSED = 591
+const SHEET_EXPANDED = 788
+/** 이만큼(휴대폰 안 px) 위로 끌면 펼친다 */
+const EXPAND_DRAG = 6
+
+/** Figma checkbox-ghost-btn: 둥근 체크 + 라벨 */
+function GhostCheckbox({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className="mx-auto flex h-10 items-center gap-1 pr-2 text-[15px] leading-[26px] text-[#555b61]"
+    >
+      <span className="flex size-10 items-center justify-center">
+        <span
+          className={`flex size-5 items-center justify-center rounded-full ${
+            checked ? 'bg-black text-white' : 'border-[1.5px] border-[#555b61]'
+          }`}
+        >
+          {checked && <Checkmark size={14} />}
+        </span>
+      </span>
+      {label}
+    </button>
+  )
+}
+
 /**
- * 중요 공지 바텀시트. 여러 건이면 좌우로 스와이프하거나 확인 버튼 위 ‹ 1 / 2 ›로 앞뒤 공지를 오간다.
- * "다시 보지 않기"는 공지마다 따로 체크하고, 확인을 누르면 시트 전체가 닫힌다.
+ * 중요 공지 바텀시트 (Figma SSoT 기준).
+ * - 여러 건이면 상단에 "현재 / 총" 표시. "이전"은 첫 슬라이드에서 비활성, "확인"은 다음 슬라이드로 넘기고
+ *   마지막 슬라이드에서 시트를 닫는다. 1건이면 "확인"으로 바로 닫는다. (화살표·스와이프 없음)
+ * - "이 공지 다시 보지 않기"는 공지마다 따로 체크하고, 시트를 닫을 때 체크한 공지에만 적용한다.
+ * - 내용이 다 보이지 않을 때 아래로 스크롤하면 시트가 먼저 펼쳐진 뒤 그 안에서 스크롤된다.
  */
 function PopupSheet({
   items,
@@ -573,107 +612,123 @@ function PopupSheet({
   const zoom = useContext(ZoomContext)
   const [index, setIndex] = useState(0)
   const [checked, setChecked] = useState<string[]>([])
-  /** 스와이프 중 손가락이 움직인 거리 (휴대폰 안 px). null이면 끌고 있지 않음 */
-  const [dragX, setDragX] = useState<number | null>(null)
-  const swipeStart = useRef(0)
-  const trackRef = useRef<HTMLDivElement>(null)
-  const { notice } = items[index]
+  const [expanded, setExpanded] = useState(false)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const dragStart = useRef<number | null>(null)
+  const { notice, badges, tooltip } = items[index]
   const multiple = items.length > 1
-  const isChecked = checked.includes(notice.id)
-  const go = (next: number) => setIndex(Math.max(0, Math.min(items.length - 1, next)))
+  const last = index === items.length - 1
 
-  const onPointerDown = (e: PointerEvent) => {
-    if (!multiple || e.button !== 0) return
-    e.currentTarget.setPointerCapture(e.pointerId)
-    swipeStart.current = e.clientX
-    setDragX(0)
+  const overflowing = () => {
+    const el = bodyRef.current
+    return !!el && el.scrollHeight > el.clientHeight + 1
   }
-  const onPointerMove = (e: PointerEvent) => {
-    if (dragX === null) return
-    let dx = (e.clientX - swipeStart.current) / zoom
-    // 처음/마지막 공지에서 바깥으로 끌면 덜 따라온다
-    if ((index === 0 && dx > 0) || (index === items.length - 1 && dx < 0)) dx /= 3
-    setDragX(dx)
+  const expandIfNeeded = () => {
+    if (!expanded && overflowing()) {
+      setExpanded(true)
+      return true
+    }
+    return false
   }
-  const onPointerUp = () => {
-    if (dragX === null) return
-    const width = trackRef.current?.clientWidth ?? PHONE_WIDTH
-    if (dragX < -width * 0.2) go(index + 1)
-    else if (dragX > width * 0.2) go(index - 1)
-    setDragX(null)
+
+  const go = (next: number) => {
+    setIndex(next)
+    bodyRef.current?.scrollTo({ top: 0 })
   }
+
+  // 접힌 상태에서 휠을 아래로 굴리면 페이지 대신 시트를 펼친다
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el || expanded) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY > 0 && expandIfNeeded()) e.preventDefault()
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  })
 
   return (
-    <div className="absolute inset-x-0 bottom-0 rounded-t-[32px] bg-white pb-[34px] pt-3 shadow-[0_-8px_30px_rgba(15,23,42,0.12)]">
-      <div className="mx-auto h-1 w-10 rounded-full bg-[#dfe2e6]" />
-      <div
-        ref={trackRef}
-        data-swipe
-        className="mt-6 overflow-hidden"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      >
-        <div
-          className="flex"
-          style={{
-            transform: `translateX(calc(${-index * 100}% + ${dragX ?? 0}px))`,
-            transition: dragX === null ? 'transform 250ms ease-out' : 'none',
-          }}
-        >
-          {items.map((item) => (
-            <div key={item.notice.id} title={item.tooltip} className="w-full shrink-0 space-y-2 px-6">
-              <p className="text-[20px] font-bold leading-7">{item.notice.title}</p>
-              <p className="text-[15px] leading-6 text-[#555b61]">{item.notice.body}</p>
-            </div>
-          ))}
-        </div>
+    <div
+      style={{ maxHeight: expanded ? SHEET_EXPANDED : SHEET_COLLAPSED }}
+      className="absolute inset-x-0 bottom-0 flex flex-col rounded-t-[32px] bg-white shadow-[0_-8px_30px_rgba(15,23,42,0.12)] transition-[max-height] duration-300 ease-out"
+    >
+      {/* bottomsheet-handle */}
+      <div className="flex h-5 shrink-0 items-center justify-center">
+        <div className="h-1 w-12 rounded-full bg-[#dfe2e6]" />
       </div>
-      <div className="px-6">
+
+      {/* 접힌 동안에는 끌기를 터치 흉내 대신 여기서 받아 "펼치기"로 쓴다 (data-swipe) */}
+      <div
+        ref={bodyRef}
+        data-swipe={expanded ? undefined : true}
+        title={tooltip}
+        className={`min-h-0 flex-1 px-5 pb-5 pt-5 ${expanded ? 'overflow-y-auto' : 'overflow-hidden'}`}
+        onPointerDown={(e: PointerEvent) => {
+          if (!expanded && e.button === 0) dragStart.current = e.clientY
+        }}
+        onPointerMove={(e: PointerEvent) => {
+          if (dragStart.current === null) return
+          if ((dragStart.current - e.clientY) / zoom >= EXPAND_DRAG) {
+            dragStart.current = null
+            expandIfNeeded()
+          }
+        }}
+        onPointerUp={() => (dragStart.current = null)}
+        onPointerCancel={() => (dragStart.current = null)}
+      >
+        {/* notification-content-section */}
+        <div className="space-y-1">
+          <p className="break-words text-[24px] font-semibold leading-8">{notice.title}</p>
+          <p className="text-[15px] leading-[26px] text-[#878d96]">{formatPopupDate(notice.period.start)}</p>
+          <div className="flex flex-wrap gap-1 pt-1">
+            <BadgeCapsule kind="important" text="중요" size="sm" />
+            {badges.cities.map((city) => (
+              <BadgeCapsule key={city} kind="city" text={city} size="sm" />
+            ))}
+            {badges.services.map((service) => (
+              <BadgeCapsule key={service} kind="service" text={service} size="sm" />
+            ))}
+          </div>
+        </div>
+        <div className="my-4 h-px bg-[rgba(14,15,17,0.1)]" />
+        <p className="whitespace-pre-wrap break-words text-[15px] leading-6 text-[#121619]">{notice.body}</p>
+      </div>
+
+      {/* notification-bottomsheet-bottom-bar */}
+      <div className="shrink-0 border-t border-[#eef0f3] px-5 pb-[34px] pt-2">
         {multiple && (
-          <div className="mt-6 flex items-center justify-center gap-2">
+          <p className="text-center text-[15px] font-medium leading-[26px] tabular-nums text-[#555b61]">
+            {index + 1} / {items.length}
+          </p>
+        )}
+        <div className="mt-2 flex gap-2">
+          {multiple && (
             <button
               type="button"
-              aria-label="이전 공지"
               disabled={index === 0}
-              className="flex size-8 items-center justify-center rounded-full text-[#121619] disabled:text-[#c9cdd2]"
+              className="h-12 flex-1 rounded-full border border-[#c9cdd2] text-[16px] font-semibold text-[#121619] disabled:text-[#c9cdd2]"
               onClick={() => go(index - 1)}
             >
-              <ChevronLeft size={20} />
+              이전
             </button>
-            <span className="min-w-12 text-center text-[14px] font-medium tabular-nums text-[#555b61]">
-              {index + 1} / {items.length}
-            </span>
-            <button
-              type="button"
-              aria-label="다음 공지"
-              disabled={index === items.length - 1}
-              className="flex size-8 items-center justify-center rounded-full text-[#121619] disabled:text-[#c9cdd2]"
-              onClick={() => go(index + 1)}
-            >
-              <ChevronRight size={20} />
-            </button>
-          </div>
-        )}
-        <button
-          type="button"
-          className={`${multiple ? 'mt-3' : 'mt-7'} h-[54px] w-full rounded-full bg-black text-[16px] font-semibold text-white hover:bg-[#202325]`}
-          onClick={() => onConfirm(checked)}
-        >
-          확인
-        </button>
-        <label className="mt-4 flex items-center justify-center gap-2 text-[15px] text-[#555b61]">
-          <input
-            type="checkbox"
-            className="size-5 accent-black"
-            checked={isChecked}
-            onChange={(e) =>
-              setChecked(e.target.checked ? [...checked, notice.id] : checked.filter((id) => id !== notice.id))
+          )}
+          <button
+            type="button"
+            className="h-12 flex-1 rounded-full bg-black text-[16px] font-semibold text-white hover:bg-[#202325]"
+            onClick={() => (last ? onConfirm(checked) : go(index + 1))}
+          >
+            확인
+          </button>
+        </div>
+        <div className="mt-2 flex">
+          <GhostCheckbox
+            label="이 공지 다시 보지 않기"
+            checked={checked.includes(notice.id)}
+            onChange={(on) =>
+              setChecked(on ? [...checked, notice.id] : checked.filter((id) => id !== notice.id))
             }
           />
-          {multiple ? '이 공지 다시 보지 않기' : '다시 보지 않기'}
-        </label>
+        </div>
       </div>
     </div>
   )

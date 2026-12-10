@@ -156,7 +156,7 @@ export function ResultColumn({
           <Phone zoom={zoom}>
             <PopupScreen
               background={<GuideScreen cards={guideCards} unread={unread} onClose={() => {}} />}
-              items={remaining.map((e) => ({ notice: e.notice, tooltip: checklistTooltip(e) }))}
+              items={remaining.map((e) => ({ notice: e.notice, badges: e.badges, tooltip: checklistTooltip(e) }))}
               closedAll={view.popups.length > 0 && remaining.length === 0}
               onConfirm={(dismissIds) => {
                 setClosedPopups([...closedPopups, ...remaining.map((e) => e.notice.id)])

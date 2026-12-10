@@ -18,6 +18,13 @@ export function formatNoticeDate(ms: number): string {
   return `${d.getMonth() + 1}월 ${d.getDate()}일 · ${hour < 12 ? '오전' : '오후'} ${pad(hour % 12 || 12)}:${pad(d.getMinutes())}`
 }
 
+/** 중요 공지 바텀시트 날짜 표기 (Figma): "2026/09/19 · 오후 02:30" */
+export function formatPopupDate(ms: number): string {
+  const d = new Date(ms)
+  const hour = d.getHours()
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} · ${hour < 12 ? '오전' : '오후'} ${pad(hour % 12 || 12)}:${pad(d.getMinutes())}`
+}
+
 export function formatShort(ms: number): string {
   const d = new Date(ms)
   return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
