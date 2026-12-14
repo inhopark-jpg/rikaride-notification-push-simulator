@@ -476,19 +476,25 @@ describe('중요 이동 서비스 공지 팝업', () => {
     expect(evaluateNotice(wide, later, u).popup?.show).toBe(true)
   })
 
-  it('사용자가 도시를 선택하지 않았어도 예약이 맞으면 팝업 (알림 센터에는 없음)', () => {
+  it('사용자가 도시를 선택하지 않았어도 예약이 맞으면 팝업 + 알림 센터', () => {
     const u = user({ reservations: [reservation('호출버스', NOW, NOW + HOUR)] })
     const e = evaluateNotice(notice, config, u)
-    expect(e.placements).toEqual([])
+    expect(e.placements.map((p) => p.surface)).toContain('notification')
     expect(e.popup?.show).toBe(true)
   })
 
-  it('앱 국가가 scope에 없으면 예약이 있어도 팝업 없음', () => {
+  it('앱 국가가 scope에 없어도 예약이 맞으면 팝업', () => {
     const u = user({
       countryId: countryId('일본'),
       reservations: [reservation('호출버스', NOW, NOW + HOUR)],
     })
-    expect(evaluateNotice(notice, config, u).popup?.show).toBe(false)
+    expect(evaluateNotice(notice, config, u).popup?.show).toBe(true)
+  })
+
+  it('이용이 끝나면 팝업은 없고, 이미 발송된 푸시는 남는다', () => {
+    const u = user({ reservations: [reservation('호출버스', NOW - 3 * HOUR, NOW - 2 * HOUR)] })
+    const popup = evaluateNotice(notice, config, u).popup!
+    expect([popup.show, popup.push]).toEqual([false, true])
   })
 
   it('게시 기간이 끝나면 팝업 없음', () => {
@@ -505,6 +511,57 @@ describe('중요 이동 서비스 공지 팝업', () => {
       dismissedPopupIds: [notice.id],
     })
     expect(evaluateNotice(notice, config, u).popup?.show).toBe(false)
+  })
+})
+
+describe('중요 이동 서비스 공지: 예약/이용자의 Ride 탭·랜딩', () => {
+  const base = { type: 'mobility' as const, countries: co('한국'), cities: ci('서울'), services: sv('호출버스') }
+  const notice = publish({ ...base, important: true })
+  const booking = (start: number, end: number, city = '서울', service = '호출버스') => ({
+    id: `${city}-${service}-${start}`,
+    cityId: cityId(city),
+    serviceId: serviceId(service),
+    start,
+    end,
+  })
+  const current = booking(NOW, NOW + HOUR)
+  const shown = ['ride', ...landings('호출버스'), 'notification']
+
+  it('도시를 선택하지 않고 앱 국가가 달라도 Ride 탭 + 랜딩 + 알림 센터', () => {
+    const u = user({ countryId: countryId('일본'), reservations: [current] })
+    expect(surfaces(notice, u)).toEqual(shown)
+    expect(evaluateNotice(notice, config, u).hiddenReasons).toEqual([])
+  })
+
+  it('랜딩은 예약한 도시의 지도에서 보인다', () => {
+    const view = evaluateAll([notice], config, user({ countryId: countryId('일본'), reservations: [current] }))
+    const landing = view.landings.find((l) => l.service.id === serviceId('호출버스'))!
+    expect(landing.cities.map((c) => [c.city.id, c.cards.length])).toEqual([[cityId('서울'), 1]])
+    expect(view.ride).toHaveLength(1)
+  })
+
+  it('선택한 도시로도 대상이면 위치가 중복되지 않음', () => {
+    const u = user({ cityIds: [cityId('서울')], reservations: [current] })
+    expect(surfaces(notice, u)).toEqual(shown)
+  })
+
+  it('예약으로만 보이는 알림은 예약한 도시·서비스 배지를 붙인다', () => {
+    const u = user({ countryId: countryId('일본'), reservations: [current] })
+    expect(evaluateNotice(notice, config, u).badges).toEqual({
+      cities: ['서울'],
+      services: ['호출버스'],
+    })
+  })
+
+  it.each([
+    ['일반 공지', publish(base), current, NOW],
+    ['이용이 끝난 예약', notice, booking(NOW - 3 * HOUR, NOW - 2 * HOUR), NOW],
+    ['이용일이 게시 기간 밖', notice, booking(NOW + 3 * DAY, NOW + 4 * DAY), NOW],
+    ['예약 도시가 대상 아님', notice, booking(NOW, NOW + HOUR, '부산'), NOW],
+    ['예약 서비스가 대상 아님', notice, booking(NOW, NOW + HOUR, '서울', '전담 기사'), NOW],
+    ['게시 기간 종료', notice, booking(NOW, NOW + 3 * DAY), NOW + 2 * DAY],
+  ])('%s → 미노출', (_, n, r, now) => {
+    expect(surfaces(n, user({ reservations: [r], now }))).toEqual([])
   })
 })
 
@@ -667,9 +724,9 @@ describe('프리셋 시나리오', () => {
     expect(v.popupMisses).toHaveLength(3)
   })
 
-  it('도시 미선택 + 예약: 팝업만 뜨고 알림 센터에는 앱 공지만', () => {
+  it('도시 미선택 + 예약: 예약한 서비스의 중요 공지는 팝업과 알림 센터에도 표시', () => {
     const v = view('no-city')
     expect(v.popups).toHaveLength(1)
-    expect(v.notifications.map((n) => n.notice.type)).toEqual(['app'])
+    expect(v.notifications.map((n) => n.notice.type)).toEqual(['mobility', 'app'])
   })
 })

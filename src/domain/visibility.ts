@@ -100,6 +100,19 @@ export function periodsOverlap(a: Period, b: Period): boolean {
 
 const byKo = (a: string, b: string) => a.localeCompare(b, 'ko')
 const join = (names: string[]) => names.join(', ')
+const unionByKo = (a: string[], b: string[]) => [...new Set([...a, ...b])].sort(byKo)
+
+/**
+ * 이동 서비스 공지의 예약/이용 기준. 국가 설정과 선택한 도시는 보지 않는다.
+ * 서비스 → 예약 도시 → 기간 → 이용 종료 여부 순으로 좁히며, 팝업 체크리스트를 위해 단계별 결과를 돌려준다.
+ */
+function matchReservations(notice: Notice, user: UserState) {
+  const targeted = user.reservations.filter((r) => inScope(notice.services!, r.serviceId))
+  const inCity = targeted.filter((r) => inScope(notice.cities!, r.cityId))
+  const overlapping = inCity.filter((r) => periodsOverlap(r, notice.period))
+  const active = overlapping.filter((r) => r.end >= user.now)
+  return { targeted, inCity, overlapping, active }
+}
 
 /** 중요 공지 우선, 그다음 게시 시작 최신순, 같으면 나중에 발행한 것 먼저 */
 export function compareNotices(a: Notice, b: Notice): number {
@@ -227,7 +240,8 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
     }
 
     // 5. 위치 분기
-    if (hiddenReasons.length === 0) {
+    const eligible = hiddenReasons.length === 0
+    if (eligible) {
       if (serviceWide) {
         trace.push('서비스 scope가 선택한 도시에서 이용 가능한 서비스를 모두 포함')
         placements.push({ surface: 'ride', reason: '서비스 전체 scope → Ride 탭' })
@@ -253,6 +267,28 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
           reason: serviceWide ? `서비스 전체 공지 → ${s.name} 랜딩에도 표시` : `${s.name} 지정 → ${s.name} 랜딩`,
         })
       }
+    }
+
+    // 5-1. 중요 공지는 대상 서비스를 예약/이용 중이면 국가 설정·선택 도시와 무관하게 Ride 탭 + 서비스 랜딩 + 알림 센터
+    const booked = notice.important && periodOk ? matchReservations(notice, user).active : []
+    if (booked.length > 0) {
+      addReservationPlacements(placements, booked, config)
+      trace.push('대상 서비스 예약/이용 중 → 국가 설정·선택 도시와 무관하게 Ride 탭·랜딩·알림 센터')
+      hiddenReasons.length = 0
+      // 예약 때문에만 보이는 공지는 예약한 도시·서비스를 배지로 쓴다
+      if (!eligible) {
+        badges.cities = unionByKo(
+          [],
+          config.cities.filter((c) => booked.some((r) => r.cityId === c.id)).map((c) => c.name),
+        )
+        badges.services = unionByKo(
+          [],
+          config.services.filter((s) => booked.some((r) => r.serviceId === s.id)).map((s) => s.name),
+        )
+      }
+    }
+
+    if (eligible || booked.length > 0) {
       placements.push({ surface: 'notification', reason: '유효한 이동 서비스 공지 → 알림 센터' })
     }
   }
@@ -267,9 +303,35 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
   }
 }
 
+/** 예약/이용 중인 서비스의 Ride 탭·랜딩 위치를 더한다. 랜딩은 예약한 도시의 지도에서 보인다. */
+function addReservationPlacements(
+  placements: Placement[],
+  booked: Reservation[],
+  config: ServiceConfig,
+): void {
+  if (!placements.some((p) => p.surface === 'ride')) {
+    placements.unshift({ surface: 'ride', reason: '중요 공지 + 대상 서비스 예약/이용 중 → Ride 탭' })
+  }
+  for (const s of config.services) {
+    const cityIds = booked.filter((r) => r.serviceId === s.id).map((r) => r.cityId)
+    if (cityIds.length === 0) continue
+    const landing = placements.find((p) => p.surface === 'landing' && p.serviceId === s.id)
+    if (landing) {
+      landing.cityIds = [...new Set([...(landing.cityIds ?? []), ...cityIds])]
+    } else {
+      placements.push({
+        surface: 'landing',
+        serviceId: s.id,
+        cityIds: [...new Set(cityIds)],
+        reason: `중요 공지 + ${s.name} 예약/이용 중 → ${s.name} 랜딩`,
+      })
+    }
+  }
+}
+
 /**
  * 6. 팝업 판정.
- * 이동 서비스 공지는 사용자가 "선택한" 도시는 보지 않고, 예약/이용 건의 도시·서비스·기간을 본다.
+ * 이동 서비스 공지는 국가 설정과 "선택한" 도시를 보지 않고, 예약/이용 건의 도시·서비스·기간을 본다.
  */
 function judgePopup(
   notice: Notice,
@@ -278,17 +340,15 @@ function judgePopup(
   periodOk: boolean,
   countryOk: boolean,
 ): PopupJudgement {
-  const checklist: CheckItem[] = [
-    { label: '게시 기간 내', ok: periodOk },
-    { label: '앱 국가가 국가 scope에 포함', ok: countryOk },
-  ]
+  const checklist: CheckItem[] = [{ label: '게시 기간 내', ok: periodOk }]
+  if (notice.type === 'app') checklist.push({ label: '앱 국가가 국가 scope에 포함', ok: countryOk })
+  /** 푸시는 게시 시작에 이미 발송된 OS 알림이라, 그 뒤 이용이 끝나도 남는다 */
+  let pushOk = checklist.every((c) => c.ok)
   let reason = '중요 앱 공지 → 앱 실행 시·사용 중 팝업'
 
   if (notice.type === 'mobility') {
-    // 서비스 → 예약 도시 → 기간 순으로 좁혀 가며, 각 단계에 남은 예약을 체크리스트에 보여준다
-    const targeted = user.reservations.filter((r) => inScope(notice.services!, r.serviceId))
-    const inCity = targeted.filter((r) => inScope(notice.cities!, r.cityId))
-    const overlapping = inCity.filter((r) => periodsOverlap(r, notice.period))
+    // 각 단계에 남은 예약을 체크리스트에 보여준다
+    const { targeted, inCity, overlapping, active } = matchReservations(notice, user)
     const describe = (reservations: Reservation[]) => {
       if (reservations.length === 0) return undefined
       const labels = reservations.map((r) => {
@@ -311,11 +371,13 @@ function judgePopup(
         detail: describe(overlapping),
       },
     )
+    pushOk = periodOk && overlapping.length > 0
+    checklist.push({ label: '이용이 끝나지 않음', ok: active.length > 0, detail: describe(active) })
     reason = '중요 공지 + 대상 도시·서비스 예약/이용 + 기간 겹침 → 팝업'
   }
 
   // 푸시 알림은 OS(iOS) 알림이라 앱 안에서 읽거나 "다시 보지 않기"를 눌러도 사라지지 않는다
-  const push = checklist.every((c) => c.ok)
+  const push = pushOk
   // 알림 센터에서 읽은 공지는 "다시 보지 않기"를 누른 것과 같다 (역은 성립하지 않음)
   checklist.push({ label: '알림 센터에서 읽지 않음', ok: !user.readNoticeIds.includes(notice.id) })
   checklist.push({
@@ -344,19 +406,29 @@ export function evaluateAll(notices: Notice[], config: ServiceConfig, user: User
     )
 
   const ctaServices = availableServices(config, user)
+  // 예약/이용 건으로 생긴 랜딩은 선택한 도시에 없는 서비스·도시일 수 있다
+  const landingPlacements = evaluations.flatMap((e) =>
+    e.placements.filter((p) => p.surface === 'landing'),
+  )
+  const placedIn = (serviceId: Id, cityId: Id) =>
+    landingPlacements.some((p) => p.serviceId === serviceId && p.cityIds?.includes(cityId))
+  const landingServices = config.services.filter(
+    (s) => ctaServices.includes(s) || landingPlacements.some((p) => p.serviceId === s.id),
+  )
 
   return {
     ctaServices,
     guide: cardsFor('guide'),
     ride: cardsFor('ride'),
-    landings: ctaServices.map((service) => ({
+    landings: landingServices.map((service) => ({
       service,
       cities: config.cities
         .filter(
           (c) =>
-            c.countryId === user.countryId &&
-            user.cityIds.includes(c.id) &&
-            c.serviceIds.includes(service.id),
+            placedIn(service.id, c.id) ||
+            (c.countryId === user.countryId &&
+              user.cityIds.includes(c.id) &&
+              c.serviceIds.includes(service.id)),
         )
         .map((city) => ({
           city,
