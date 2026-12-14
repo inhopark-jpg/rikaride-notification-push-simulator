@@ -418,6 +418,7 @@ export function NotificationScreen({
   entries: NotificationEntry[]
   onRead: (id: string) => void
 }) {
+  const unreadCount = entries.filter((e) => !e.read).length
   return (
     <div className="flex h-full flex-col">
       <div className="relative flex h-[128px] shrink-0 items-end justify-center pb-5">
@@ -428,7 +429,7 @@ export function NotificationScreen({
       </div>
       <div className="flex shrink-0 gap-2 px-5 pb-3">
         <span className="inline-flex h-10 items-center rounded-full bg-black px-4 text-[16px] font-semibold text-white">
-          공지 · {entries.length}
+          {unreadCount > 0 ? `공지 · ${unreadCount}` : '공지'}
         </span>
         {[0, 1].map((i) => (
           <span
