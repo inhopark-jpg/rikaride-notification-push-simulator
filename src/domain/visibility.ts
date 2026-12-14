@@ -269,11 +269,14 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
       }
     }
 
-    // 5-1. 중요 공지는 대상 서비스를 예약/이용 중이면 국가 설정·선택 도시와 무관하게 Ride 탭 + 서비스 랜딩 + 알림 센터
+    // 5-1. 중요 공지는 대상 서비스를 예약/이용 중이면 국가 설정·선택 도시와 무관하게 Ride 탭 + 알림 센터.
+    // 서비스 랜딩은 Ride 탭에서 도시를 선택해야 들어갈 수 있으므로 예외가 없다
     const booked = notice.important && periodOk ? matchReservations(notice, user).active : []
     if (booked.length > 0) {
-      addReservationPlacements(placements, booked, config)
-      trace.push('대상 서비스 예약/이용 중 → 국가 설정·선택 도시와 무관하게 Ride 탭·랜딩·알림 센터')
+      if (!placements.some((p) => p.surface === 'ride')) {
+        placements.unshift({ surface: 'ride', reason: '중요 공지 + 대상 서비스 예약/이용 중 → Ride 탭' })
+      }
+      trace.push('대상 서비스 예약/이용 중 → 국가 설정·선택 도시와 무관하게 Ride 탭·알림 센터')
       hiddenReasons.length = 0
       // 예약 때문에만 보이는 공지는 예약한 도시·서비스를 배지로 쓴다
       if (!eligible) {
@@ -300,32 +303,6 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
     hiddenReasons,
     badges,
     popup: notice.important ? judgePopup(notice, config, user, periodOk, countryOk) : null,
-  }
-}
-
-/** 예약/이용 중인 서비스의 Ride 탭·랜딩 위치를 더한다. 랜딩은 예약한 도시의 지도에서 보인다. */
-function addReservationPlacements(
-  placements: Placement[],
-  booked: Reservation[],
-  config: ServiceConfig,
-): void {
-  if (!placements.some((p) => p.surface === 'ride')) {
-    placements.unshift({ surface: 'ride', reason: '중요 공지 + 대상 서비스 예약/이용 중 → Ride 탭' })
-  }
-  for (const s of config.services) {
-    const cityIds = booked.filter((r) => r.serviceId === s.id).map((r) => r.cityId)
-    if (cityIds.length === 0) continue
-    const landing = placements.find((p) => p.surface === 'landing' && p.serviceId === s.id)
-    if (landing) {
-      landing.cityIds = [...new Set([...(landing.cityIds ?? []), ...cityIds])]
-    } else {
-      placements.push({
-        surface: 'landing',
-        serviceId: s.id,
-        cityIds: [...new Set(cityIds)],
-        reason: `중요 공지 + ${s.name} 예약/이용 중 → ${s.name} 랜딩`,
-      })
-    }
   }
 }
 
@@ -406,29 +383,18 @@ export function evaluateAll(notices: Notice[], config: ServiceConfig, user: User
     )
 
   const ctaServices = availableServices(config, user)
-  // 예약/이용 건으로 생긴 랜딩은 선택한 도시에 없는 서비스·도시일 수 있다
-  const landingPlacements = evaluations.flatMap((e) =>
-    e.placements.filter((p) => p.surface === 'landing'),
-  )
-  const placedIn = (serviceId: Id, cityId: Id) =>
-    landingPlacements.some((p) => p.serviceId === serviceId && p.cityIds?.includes(cityId))
-  const landingServices = config.services.filter(
-    (s) => ctaServices.includes(s) || landingPlacements.some((p) => p.serviceId === s.id),
-  )
-
   return {
     ctaServices,
     guide: cardsFor('guide'),
     ride: cardsFor('ride'),
-    landings: landingServices.map((service) => ({
+    landings: ctaServices.map((service) => ({
       service,
       cities: config.cities
         .filter(
           (c) =>
-            placedIn(service.id, c.id) ||
-            (c.countryId === user.countryId &&
-              user.cityIds.includes(c.id) &&
-              c.serviceIds.includes(service.id)),
+            c.countryId === user.countryId &&
+            user.cityIds.includes(c.id) &&
+            c.serviceIds.includes(service.id),
         )
         .map((city) => ({
           city,

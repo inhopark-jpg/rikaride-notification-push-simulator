@@ -514,7 +514,7 @@ describe('중요 이동 서비스 공지 팝업', () => {
   })
 })
 
-describe('중요 이동 서비스 공지: 예약/이용자의 Ride 탭·랜딩', () => {
+describe('중요 이동 서비스 공지: 예약/이용자의 Ride 탭', () => {
   const base = { type: 'mobility' as const, countries: co('한국'), cities: ci('서울'), services: sv('호출버스') }
   const notice = publish({ ...base, important: true })
   const booking = (start: number, end: number, city = '서울', service = '호출버스') => ({
@@ -525,24 +525,23 @@ describe('중요 이동 서비스 공지: 예약/이용자의 Ride 탭·랜딩',
     end,
   })
   const current = booking(NOW, NOW + HOUR)
-  const shown = ['ride', ...landings('호출버스'), 'notification']
+  const shown = ['ride', 'notification']
 
-  it('도시를 선택하지 않고 앱 국가가 달라도 Ride 탭 + 랜딩 + 알림 센터', () => {
+  it('도시를 선택하지 않고 앱 국가가 달라도 Ride 탭 + 알림 센터', () => {
     const u = user({ countryId: countryId('일본'), reservations: [current] })
     expect(surfaces(notice, u)).toEqual(shown)
     expect(evaluateNotice(notice, config, u).hiddenReasons).toEqual([])
   })
 
-  it('랜딩은 예약한 도시의 지도에서 보인다', () => {
-    const view = evaluateAll([notice], config, user({ countryId: countryId('일본'), reservations: [current] }))
-    const landing = view.landings.find((l) => l.service.id === serviceId('호출버스'))!
-    expect(landing.cities.map((c) => [c.city.id, c.cards.length])).toEqual([[cityId('서울'), 1]])
+  it('도시를 선택하지 않으면 예약이 있어도 서비스 랜딩은 없음', () => {
+    const view = evaluateAll([notice], config, user({ reservations: [current] }))
+    expect(view.landings).toEqual([])
     expect(view.ride).toHaveLength(1)
   })
 
-  it('선택한 도시로도 대상이면 위치가 중복되지 않음', () => {
+  it('선택한 도시로도 대상이면 랜딩에도 표시되고 Ride 탭은 중복되지 않음', () => {
     const u = user({ cityIds: [cityId('서울')], reservations: [current] })
-    expect(surfaces(notice, u)).toEqual(shown)
+    expect(surfaces(notice, u)).toEqual(['ride', ...landings('호출버스'), 'notification'])
   })
 
   it('예약으로만 보이는 알림은 예약한 도시·서비스 배지를 붙인다', () => {
