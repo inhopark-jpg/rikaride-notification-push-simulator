@@ -4,6 +4,7 @@ import { formatShort } from '../domain/format'
 import type { Id, ServiceConfig, UserState } from '../domain/types'
 import type { AppView, Card, Evaluation } from '../domain/visibility'
 import {
+  EmptyPhone,
   GuideScreen,
   LandingScreen,
   LockScreen,
@@ -114,6 +115,7 @@ export function ResultColumn({
   return (
     <Column
       touch
+      canvas
       step={3}
       title="이용자 앱 표출 결과"
       hint={`${country?.name ?? '국가 미설정'} · ${selectedCities.map((c) => c.name).join(', ') || '도시 미선택'} · 현재 ${formatShort(user.now)}`}
@@ -133,7 +135,7 @@ export function ResultColumn({
       )}
 
       {/* 1행: 팝업 · Guide · Ride · 알림 센터 */}
-      <div className="-mx-2 flex items-start gap-5 overflow-x-auto px-2 pb-10">
+      <div className="flex w-max items-start gap-5 pb-10">
         <ScreenSlot title="푸시 알림" count={view.pushes.length} zoom={zoom}>
           <Phone zoom={zoom}>
             <LockScreen now={user.now} notices={view.pushes.map((e) => e.notice)} />
@@ -208,21 +210,33 @@ export function ResultColumn({
         </ScreenSlot>
       </div>
 
-      {/* 2행: 서비스 랜딩 */}
-      {view.landings.length > 0 && (
-        <div className="-mx-2 flex items-start gap-5 overflow-x-auto px-2 pb-10">
-        {view.landings.map(({ service, cities }) => {
+      {/* 2행: 서비스 랜딩 (Ride 탭 서비스 버튼 순서). 랜딩이 없는 서비스(전담 기사)는 빈 화면 자리 */}
+      {view.ctaServices.length > 0 && (
+        <div className="flex w-max items-start gap-5 pb-10">
+        {view.ctaServices.map((service) => {
+          const landing = view.landings.find((l) => l.service.id === service.id)
+          if (!landing) {
+            return (
+              <ScreenSlot key={service.id} title={`${service.name} 랜딩`} zoom={zoom}>
+                <EmptyPhone zoom={zoom}>
+                  <p className="text-[20px] font-semibold text-slate-500">현재 랜딩 페이지 없음</p>
+                  <p className="text-[16px] leading-6 text-slate-400">관련 공지 배너는 Ride 탭에 표출</p>
+                </EmptyPhone>
+              </ScreenSlot>
+            )
+          }
+          const { places } = landing
           const screen = `landing:${service.id}`
-          const selected = cities.find((c) => c.city.id === mapCity[service.id]) ?? cities[0]
+          const selected = places.find((c) => c.id === mapCity[service.id]) ?? places[0]
           const cards = visible(screen, selected?.cards ?? [])
           return (
             <ScreenSlot key={service.id} title={`${service.name} 랜딩`} count={cards.length} zoom={zoom}>
               <Phone zoom={zoom}>
                 <LandingScreen
                   service={service}
-                  cities={cities.map((c) => c.city)}
-                  city={selected?.city}
-                  onSelectCity={(cityId) => setMapCity({ ...mapCity, [service.id]: cityId })}
+                  places={places}
+                  selectedId={selected?.id}
+                  onSelect={(placeId) => setMapCity({ ...mapCity, [service.id]: placeId })}
                   cards={cards}
                   onClose={closer(screen)}
                 />

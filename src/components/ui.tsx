@@ -18,6 +18,7 @@ export function Column({
   toolbar,
   actions,
   touch,
+  canvas,
   children,
 }: {
   step: number
@@ -34,6 +35,11 @@ export function Column({
   toolbar?: ReactNode
   /** 본문(헤더 제외)에서 마우스를 손가락처럼: 동그라미 커서, 누른 채 끌어 스크롤 */
   touch?: boolean
+  /**
+   * 본문을 피그마 캔버스처럼: 가로·세로를 한 스크롤로 움직이고, 빈 곳을 끌면 2D로 팬(던지면 관성).
+   * 내용은 줄바꿈 없이 필요한 만큼 넓어진다.
+   */
+  canvas?: boolean
   children: ReactNode
 }) {
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -68,9 +74,12 @@ export function Column({
       ) : (
         <div
           ref={bodyRef}
-          className={`min-h-0 flex-1 space-y-4 overflow-y-auto p-3 ${touch ? 'touch-surface select-none' : ''}`}
+          data-canvas={canvas || undefined}
+          className={`min-h-0 flex-1 ${
+            canvas ? 'overflow-auto overscroll-contain bg-slate-50' : 'space-y-4 overflow-y-auto'
+          } p-3 ${touch ? 'touch-surface select-none' : ''}`}
         >
-          {children}
+          {canvas ? <div className="w-max min-w-full space-y-4">{children}</div> : children}
         </div>
       )}
     </section>

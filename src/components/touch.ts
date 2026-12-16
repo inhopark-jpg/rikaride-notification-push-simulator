@@ -4,6 +4,9 @@
  * - 빠르게 끌고 놓으면 스마트폰처럼 관성으로 조금 더 미끄러지다 멈춘다.
  * - 끌었다 놓았을 때는 클릭으로 처리하지 않는다.
  * - data-swipe 영역은 자체 스와이프를 쓰므로 건드리지 않는다.
+ * - 루트에 data-canvas가 있으면 피그마 캔버스처럼: 휴대폰 안 스크롤 영역이 받지 않는 끌기는
+ *   캔버스 전체를 가로·세로 동시에 팬한다 (놓으면 바로 멈춤, 관성 없음).
+ *   트랙패드·휠도 브라우저의 한 축 고정(scroll rails) 없이 대각선으로 움직인다.
  * 커서 모양은 index.css의 .touch-surface가 맡는다.
  */
 import { useEffect } from 'react'
@@ -60,8 +63,10 @@ export function useTouchEmulation(ref: RefObject<HTMLElement | null>) {
       axis: Axis | null
       /** 스냅이 있는 영역(가로 카드 등)인지 */
       snap: boolean
+      /** 캔버스 2D 팬 (축 고정 없음) */
+      pan: boolean
       /** 최근 포인터 위치 기록 (속도 계산용) */
-      samples: { t: number; pos: number }[]
+      samples: { t: number; x: number; y: number }[]
       /** 끌기 시작할 때 스크롤 위치 (던지기는 여기서 한 칸만 넘긴다) */
       startScroll: number
     } | null = null
@@ -180,6 +185,7 @@ export function useTouchEmulation(ref: RefObject<HTMLElement | null>) {
         scroller: null,
         axis: null,
         snap: false,
+        pan: false,
         samples: [],
         startScroll: 0,
       }
@@ -196,6 +202,11 @@ export function useTouchEmulation(ref: RefObject<HTMLElement | null>) {
         const first: Axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
         drag.axis = first
         drag.scroller = findScroller(drag.target, root, first)
+        // 캔버스: 안쪽 스크롤 영역이 그 방향을 받지 않으면 캔버스 전체를 2D로 팬한다
+        if (root.dataset.canvas && (!drag.scroller || drag.scroller === root)) {
+          drag.pan = true
+          drag.scroller = null
+        }
         // 끄는 동안에는 스냅을 꺼야 손을 따라 움직인다
         if (drag.scroller) {
           drag.snap =
@@ -206,12 +217,15 @@ export function useTouchEmulation(ref: RefObject<HTMLElement | null>) {
           drag.startScroll = first === 'x' ? drag.scroller.scrollLeft : drag.scroller.scrollTop
         }
       }
-      if (drag.scroller && drag.axis) {
+      if (drag.pan) {
+        root.scrollLeft -= dx
+        root.scrollTop -= dy
+      } else if (drag.scroller && drag.axis) {
         scrollBy(drag.scroller, drag.axis, -(drag.axis === 'x' ? dx : dy) / zoomOf(drag.scroller))
-        const t = performance.now()
-        drag.samples.push({ t, pos: drag.axis === 'x' ? e.clientX : e.clientY })
-        drag.samples = drag.samples.filter((p) => t - p.t <= VELOCITY_WINDOW)
       }
+      const t = performance.now()
+      drag.samples.push({ t, x: e.clientX, y: e.clientY })
+      drag.samples = drag.samples.filter((p) => t - p.t <= VELOCITY_WINDOW)
       drag.x = e.clientX
       drag.y = e.clientY
     }
@@ -223,14 +237,17 @@ export function useTouchEmulation(ref: RefObject<HTMLElement | null>) {
         suppressClick = true
         window.setTimeout(() => (suppressClick = false), 0)
         const { scroller, axis, samples } = drag
-        if (scroller && axis) {
-          // 마지막으로 움직인 지 오래됐으면(멈췄다 놓음) 속도 0
-          const t = performance.now()
-          const recent = samples.filter((p) => t - p.t <= VELOCITY_WINDOW)
-          const first = recent[0]
-          const lastSample = recent[recent.length - 1]
-          const velocity =
-            first && lastSample && lastSample.t > first.t ? (lastSample.pos - first.pos) / (lastSample.t - first.t) : 0
+        // 마지막으로 움직인 지 오래됐으면(멈췄다 놓음) 속도 0
+        const t = performance.now()
+        const recent = samples.filter((p) => t - p.t <= VELOCITY_WINDOW)
+        const first = recent[0]
+        const lastSample = recent[recent.length - 1]
+        const moving = first && lastSample && lastSample.t > first.t
+        const vx = moving ? (lastSample.x - first.x) / (lastSample.t - first.t) : 0
+        const vy = moving ? (lastSample.y - first.y) / (lastSample.t - first.t) : 0
+        // 캔버스 팬은 놓으면 그 자리에서 멈춘다
+        if (!drag.pan && scroller && axis) {
+          const velocity = axis === 'x' ? vx : vy
           if (drag.snap) {
             snapTo(scroller, axis, velocity, drag.startScroll)
           } else if (Math.abs(velocity) >= MIN_VELOCITY) {
@@ -239,6 +256,47 @@ export function useTouchEmulation(ref: RefObject<HTMLElement | null>) {
         }
       }
       drag = null
+    }
+
+    /** 휴대폰 안 스크롤 영역이 이 휠 입력을 받을 수 있는지 (끝에 닿지 않았는지) */
+    const innerConsumes = (from: HTMLElement, dx: number, dy: number) => {
+      // 주된 방향으로 판단한다
+      const axis: Axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+      const delta = axis === 'x' ? dx : dy
+      for (let el: HTMLElement | null = from; el && el !== root; el = el.parentElement) {
+        if (!scrollable(el, axis)) continue
+        const pos = axis === 'x' ? el.scrollLeft : el.scrollTop
+        const max = axis === 'x' ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight
+        if (delta > 0 ? pos < max - 1 : pos > 0) return true
+      }
+      return false
+    }
+
+    /**
+     * 캔버스 휠·트랙패드: 브라우저 기본 스크롤은 한 축으로 고정되므로 직접 가로·세로를 함께 움직인다.
+     * 트랙패드 관성은 OS가 휠 이벤트로 계속 보내 주므로 그대로 이어진다.
+     */
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return // 핀치 확대는 브라우저에 맡긴다
+      let dx = e.deltaX
+      let dy = e.deltaY
+      if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) {
+        dx *= 16
+        dy *= 16
+      } else if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+        dx *= root.clientWidth
+        dy *= root.clientHeight
+      }
+      // 일반 마우스 휠 + Shift = 가로 (피그마와 같음)
+      if (e.shiftKey && dx === 0) {
+        dx = dy
+        dy = 0
+      }
+      if (innerConsumes(e.target as HTMLElement, dx, dy)) return
+      e.preventDefault()
+      stopMomentum()
+      root.scrollLeft += dx
+      root.scrollTop += dy
     }
 
     const onClick = (e: MouseEvent) => {
@@ -250,6 +308,8 @@ export function useTouchEmulation(ref: RefObject<HTMLElement | null>) {
 
     root.addEventListener('pointerdown', onDown)
     root.addEventListener('click', onClick, true)
+    const canvas = !!root.dataset.canvas
+    if (canvas) root.addEventListener('wheel', onWheel, { passive: false })
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
@@ -257,6 +317,7 @@ export function useTouchEmulation(ref: RefObject<HTMLElement | null>) {
       stopMomentum()
       root.removeEventListener('pointerdown', onDown)
       root.removeEventListener('click', onClick, true)
+      root.removeEventListener('wheel', onWheel)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)

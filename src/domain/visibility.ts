@@ -2,6 +2,9 @@
  * 공지 노출 판정 로직. UI와 무관한 순수 함수만 둔다.
  * 규칙 요약은 README의 "판정 규칙 요약표"와 1:1로 대응한다.
  */
+import { hasLanding } from './config'
+import { ROUTE_SERVICE_IDS, routesOf } from './routes'
+import type { Route } from './routes'
 import type {
   City,
   Id,
@@ -64,13 +67,23 @@ export interface NotificationEntry extends Card {
   read: boolean
 }
 
+/** 랜딩 지도 위 "○○ 보기" 버튼 하나 (도시 또는 노선) */
+export interface LandingPlace {
+  id: Id
+  name: string
+  cards: Card[]
+}
+
 export interface AppView {
   /** Ride 탭에 표시되는 서비스 CTA (사용자가 선택한 도시에서 이용 가능한 서비스) */
   ctaServices: Service[]
   guide: Card[]
   ride: Card[]
-  /** 서비스 랜딩. 같은 서비스라도 지도에 보이는 도시마다 공지가 다르다. */
-  landings: { service: Service; cities: { city: City; cards: Card[] }[] }[]
+  /**
+   * 서비스 랜딩. 같은 서비스라도 지도에 보이는 곳(place)마다 공지가 다르다.
+   * 일반 서비스는 도시, 노선형 서비스(공항 셔틀·광역 호출버스)는 선택한 도시를 지나는 노선.
+   */
+  landings: { service: Service; places: LandingPlace[] }[]
   notifications: NotificationEntry[]
   /** 팝업으로 뜨는 중요 공지 */
   popups: Evaluation[]
@@ -103,12 +116,35 @@ const join = (names: string[]) => names.join(', ')
 const unionByKo = (a: string[], b: string[]) => [...new Set([...a, ...b])].sort(byKo)
 
 /**
+ * 이동 서비스 공지가 이 도시의 이 서비스에 적용되는지.
+ * 노선형 서비스는 도시 scope에 없어도, 고른 노선을 그 도시에서 탈 수 있으면 적용된다.
+ * (서울만 골라 발행한 "서울 ↔ 화성" 노선 공지는 화성만 고른 이용자에게도 보인다)
+ * 노선이 아닌 서비스는 도시 scope만 본다: 노선 때문에 다른 서비스의 대상 도시가 넓어지지 않는다.
+ */
+function coversCity(notice: Notice, routes: Route[], cityId: Id, serviceId: Id): boolean {
+  if (!inScope(notice.services!, serviceId)) return false
+  // 노선형 서비스: 이 도시에서 탈 수 있는 노선이 있으면 노선으로만 판정한다. 도시 scope에 있어도
+  // 고른 노선을 이 도시에서 탈 수 없으면 대상이 아니다 (서울 → 용인 공지는 도시 scope에 용인이 있어도 용인 이용자 제외)
+  const boardable = routes.filter((r) => r.serviceId === serviceId && r.cityIds.includes(cityId))
+  if (notice.routes && boardable.length > 0) return boardable.some((r) => inScope(notice.routes!, r.id))
+  return inScope(notice.cities!, cityId)
+}
+
+/** 도시 scope 밖이지만 이 도시에서 탈 수 있는, 공지가 고른 노선 */
+function routeVia(notice: Notice, routes: Route[], cityId: Id, serviceId: Id): Route | undefined {
+  if (!notice.routes || inScope(notice.cities!, cityId)) return undefined
+  return routes.find(
+    (r) => r.serviceId === serviceId && r.cityIds.includes(cityId) && inScope(notice.routes!, r.id),
+  )
+}
+
+/**
  * 이동 서비스 공지의 예약/이용 기준. 국가 설정과 선택한 도시는 보지 않는다.
  * 서비스 → 예약 도시 → 기간 → 이용 종료 여부 순으로 좁히며, 팝업 체크리스트를 위해 단계별 결과를 돌려준다.
  */
-function matchReservations(notice: Notice, user: UserState) {
+function matchReservations(notice: Notice, routes: Route[], user: UserState) {
   const targeted = user.reservations.filter((r) => inScope(notice.services!, r.serviceId))
-  const inCity = targeted.filter((r) => inScope(notice.cities!, r.cityId))
+  const inCity = targeted.filter((r) => coversCity(notice, routes, r.cityId, r.serviceId))
   const overlapping = inCity.filter((r) => periodsOverlap(r, notice.period))
   const active = overlapping.filter((r) => r.end >= user.now)
   return { targeted, inCity, overlapping, active }
@@ -160,7 +196,27 @@ export function availableServices(config: ServiceConfig, user: UserState): Servi
 export function isServiceWide(notice: Notice, config: ServiceConfig, user: UserState): boolean {
   if (!notice.services) return false
   const available = availableServices(config, user)
-  return available.length > 0 && available.every((s) => inScope(notice.services!, s.id))
+  return available.length > 0 && uncoveredServices(notice, config, user).length === 0
+}
+
+/**
+ * 사용자가 선택한 도시에서 이용 가능하지만 공지가 전부 덮지 못한 서비스.
+ * 노선형 서비스(공항 셔틀·광역 호출버스)는 서비스를 골라도, 선택한 도시에서 탈 수 있는 노선을
+ * 모두 골라야 덮은 것으로 본다. 일부 노선만 고른 공지는 다른 노선 이용자에게 맞지 않으므로 Ride 탭에 올리지 않는다.
+ */
+export function uncoveredServices(notice: Notice, config: ServiceConfig, user: UserState): Service[] {
+  const userCities = config.cities.filter((c) => c.countryId === user.countryId && user.cityIds.includes(c.id))
+  const routes = routesOf(config)
+  return availableServices(config, user).filter((s) => {
+    if (!inScope(notice.services!, s.id)) return true
+    if (!ROUTE_SERVICE_IDS.includes(s.id) || !notice.routes) return false
+    return routes.some(
+      (r) =>
+        r.serviceId === s.id &&
+        r.cityIds.some((id) => userCities.some((c) => c.id === id && c.serviceIds.includes(s.id))) &&
+        !inScope(notice.routes!, r.id),
+    )
+  })
 }
 
 // ── 공지 1건 판정 ──────────────────────────────────────────
@@ -201,10 +257,15 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
     /** 선택한 도시 중 공지 대상 서비스를 실제 제공하는 도시 */
     let servedCities: City[] = []
     const serviceWide = isServiceWide(notice, config, user)
+    const routes = routesOf(config)
+    const covers = (c: City, serviceId: Id) => coversCity(notice, routes, c.id, serviceId)
 
     // 3. 도시, 4. 서비스 — 국가가 맞을 때만 의미가 있다
     if (countryOk) {
-      const matchedCities = userCities.filter((c) => inScope(cityScope, c.id))
+      // 도시 scope에 있거나, 공지가 고른 노선을 탈 수 있는 도시
+      const matchedCities = userCities.filter(
+        (c) => inScope(cityScope, c.id) || c.serviceIds.some((id) => covers(c, id)),
+      )
       if (userCities.length === 0) {
         hiddenReasons.push('사용자가 도시를 선택하지 않음 (이동 서비스 공지는 도시 선택 필요)')
       } else if (matchedCities.length === 0) {
@@ -213,17 +274,26 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
         )
       } else {
         const cityNames = matchedCities.map((c) => c.name).sort(byKo)
-        trace.push(`선택한 도시 중 ${join(cityNames)}이(가) 도시 scope에 포함`)
+        const inCityScope = matchedCities.filter((c) => inScope(cityScope, c.id))
+        if (inCityScope.length > 0) {
+          trace.push(`선택한 도시 중 ${join(inCityScope.map((c) => c.name).sort(byKo))}이(가) 도시 scope에 포함`)
+        }
+        for (const c of matchedCities) {
+          const route = c.serviceIds.map((id) => routeVia(notice, routes, c.id, id)).find(Boolean)
+          if (route) trace.push(`${c.name}은(는) 선택한 노선(${route.name})을 탈 수 있어 포함`)
+        }
         // 도시마다 따로 본다: 공지 대상 서비스를 실제로 제공하는 도시만 공지 대상이다.
         // (인천·서울 + 공항 셔틀 공지라도, 공항 셔틀이 없는 서울은 대상이 아님)
-        servedCities = matchedCities.filter((c) =>
-          c.serviceIds.some((id) => inScope(serviceScope, id)),
-        )
-        const offered = new Set(
-          servedCities.flatMap((c) => c.serviceIds.filter((id) => inScope(serviceScope, id))),
-        )
+        servedCities = matchedCities.filter((c) => c.serviceIds.some((id) => covers(c, id)))
+        const offered = new Set(servedCities.flatMap((c) => c.serviceIds.filter((id) => covers(c, id))))
         matchedServices = config.services.filter((s) => offered.has(s.id))
-        if (matchedServices.length === 0) {
+        // 서비스는 제공하지만 고른 노선을 이 도시들에서 탈 수 없는 경우
+        const noRoute = matchedCities.some((c) =>
+          c.serviceIds.some((id) => inScope(serviceScope, id) && ROUTE_SERVICE_IDS.includes(id)),
+        )
+        if (matchedServices.length === 0 && noRoute) {
+          hiddenReasons.push(`선택한 도시(${join(cityNames)})에서 탈 수 있는 대상 노선이 없음`)
+        } else if (matchedServices.length === 0) {
           hiddenReasons.push(`선택한 도시(${join(cityNames)})에 해당 서비스 미제공`)
         } else {
           const servedNames = servedCities.map((c) => c.name).sort(byKo)
@@ -247,31 +317,46 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
         placements.push({ surface: 'ride', reason: '서비스 전체 scope → Ride 탭' })
       } else {
         // 선택한 도시에서 이용 가능하지만 이 공지가 빠뜨린 서비스 (전체 선택 후 신규 추가된 서비스 포함)
-        const missing = availableServices(config, user).filter((s) => !inScope(serviceScope, s.id))
-        trace.push(
-          `선택한 도시에서 이용 가능한 ${join(missing.map((s) => s.name))}이(가) 서비스 scope에 없어 서비스 전체 아님`,
-        )
+        const uncovered = uncoveredServices(notice, config, user)
+        const missing = uncovered.filter((s) => !inScope(serviceScope, s.id))
+        const partialRoutes = uncovered.filter((s) => inScope(serviceScope, s.id))
+        if (missing.length > 0) {
+          trace.push(
+            `선택한 도시에서 이용 가능한 ${join(missing.map((s) => s.name))}이(가) 서비스 scope에 없어 서비스 전체 아님`,
+          )
+        }
+        if (partialRoutes.length > 0) {
+          trace.push(
+            `${join(partialRoutes.map((s) => s.name))}은(는) 선택한 도시에서 탈 수 있는 노선 중 일부만 골라 서비스 전체 아님`,
+          )
+        }
         // 중요 공지는 서비스 전체가 아니어도 Ride 탭에 함께 표시한다
         if (notice.important) {
           placements.push({ surface: 'ride', reason: '중요 이동 서비스 공지 → Ride 탭' })
         }
       }
-      // 서비스 랜딩: 서비스 전체 공지여도 해당 서비스 랜딩마다 함께 표시한다
-      for (const s of matchedServices) {
+      // 랜딩 화면이 없는 서비스(전담 기사)의 공지는 랜딩 대신 Ride 탭에 표시한다
+      const noLanding = matchedServices.filter((s) => !hasLanding(s.id))
+      if (noLanding.length > 0 && !placements.some((p) => p.surface === 'ride')) {
+        placements.push({
+          surface: 'ride',
+          reason: `${join(noLanding.map((s) => s.name))}은(는) 랜딩 화면이 없어 Ride 탭에 표시`,
+        })
+      }
+      // 서비스 랜딩 (Ride 탭에 뜨는 공지는 아래에서 랜딩에서 뺀다)
+      for (const s of matchedServices.filter((s) => hasLanding(s.id))) {
         placements.push({
           surface: 'landing',
           serviceId: s.id,
-          cityIds: servedCities
-            .filter((c) => c.serviceIds.includes(s.id) && inScope(serviceScope, s.id))
-            .map((c) => c.id),
-          reason: serviceWide ? `서비스 전체 공지 → ${s.name} 랜딩에도 표시` : `${s.name} 지정 → ${s.name} 랜딩`,
+          cityIds: servedCities.filter((c) => c.serviceIds.includes(s.id) && covers(c, s.id)).map((c) => c.id),
+          reason: `${s.name} 지정 → ${s.name} 랜딩`,
         })
       }
     }
 
     // 5-1. 중요 공지는 대상 서비스를 예약/이용 중이면 국가 설정·선택 도시와 무관하게 Ride 탭 + 알림 센터.
     // 서비스 랜딩은 Ride 탭에서 도시를 선택해야 들어갈 수 있으므로 예외가 없다
-    const booked = notice.important && periodOk ? matchReservations(notice, user).active : []
+    const booked = notice.important && periodOk ? matchReservations(notice, routes, user).active : []
     if (booked.length > 0) {
       if (!placements.some((p) => p.surface === 'ride')) {
         placements.unshift({ surface: 'ride', reason: '중요 공지 + 대상 서비스 예약/이용 중 → Ride 탭' })
@@ -288,6 +373,15 @@ export function evaluateNotice(notice: Notice, config: ServiceConfig, user: User
           [],
           config.services.filter((s) => booked.some((r) => r.serviceId === s.id)).map((s) => s.name),
         )
+      }
+    }
+
+    // Ride 탭에 뜨는 공지는 서비스 랜딩에 다시 띄우지 않는다 (같은 공지가 두 번 보이면 헷갈린다)
+    if (placements.some((p) => p.surface === 'ride')) {
+      const skipped = placements.filter((p) => p.surface === 'landing')
+      if (skipped.length > 0) {
+        trace.push('Ride 탭에 표시되므로 서비스 랜딩에는 표시하지 않음')
+        placements.splice(0, placements.length, ...placements.filter((p) => p.surface !== 'landing'))
       }
     }
 
@@ -325,7 +419,7 @@ function judgePopup(
 
   if (notice.type === 'mobility') {
     // 각 단계에 남은 예약을 체크리스트에 보여준다
-    const { targeted, inCity, overlapping, active } = matchReservations(notice, user)
+    const { targeted, inCity, overlapping, active } = matchReservations(notice, routesOf(config), user)
     const describe = (reservations: Reservation[]) => {
       if (reservations.length === 0) return undefined
       const labels = reservations.map((r) => {
@@ -387,29 +481,41 @@ export function evaluateAll(notices: Notice[], config: ServiceConfig, user: User
     ctaServices,
     guide: cardsFor('guide'),
     ride: cardsFor('ride'),
-    landings: ctaServices.map((service) => ({
-      service,
-      cities: config.cities
-        .filter(
-          (c) =>
-            c.countryId === user.countryId &&
-            user.cityIds.includes(c.id) &&
-            c.serviceIds.includes(service.id),
+    // 랜딩 화면이 없는 서비스(전담 기사)는 랜딩을 그리지 않는다
+    landings: ctaServices.filter((s) => hasLanding(s.id)).map((service) => {
+      const cities = config.cities.filter(
+        (c) => c.countryId === user.countryId && user.cityIds.includes(c.id) && c.serviceIds.includes(service.id),
+      )
+      /** 이 서비스 랜딩 공지 중 cityIds를 지나고 (노선이 있으면) 노선 scope에도 맞는 것 */
+      const landingCards = (cityIds: Id[], routeId?: Id): Card[] =>
+        unread.flatMap((e) =>
+          e.placements
+            .filter(
+              (p) =>
+                p.surface === 'landing' &&
+                p.serviceId === service.id &&
+                cityIds.some((id) => p.cityIds?.includes(id)) &&
+                // 노선 버튼: 발행 때 고른 노선(전체 선택 + 차후 포함이면 새 노선도)에만. 고르지 않았으면 보이지 않는다
+                (!routeId || (!!e.notice.routes && inScope(e.notice.routes, routeId))),
+            )
+            .map((p) => ({ notice: e.notice, reason: p.reason, trace: e.trace })),
         )
-        .map((city) => ({
-          city,
-          cards: unread.flatMap((e) =>
-            e.placements
-              .filter(
-                (p) =>
-                  p.surface === 'landing' &&
-                  p.serviceId === service.id &&
-                  p.cityIds?.includes(city.id),
-              )
-              .map((p) => ({ notice: e.notice, reason: p.reason, trace: e.trace })),
-          ),
-        })),
-    })),
+      // 노선형 서비스: 선택한 도시를 지나는 노선마다. 노선이 없으면(목록에 없는 도시) 도시로 대신한다
+      const routes = ROUTE_SERVICE_IDS.includes(service.id)
+        ? routesOf(config).filter(
+            (r) => r.serviceId === service.id && r.cityIds.some((id) => cities.some((c) => c.id === id)),
+          )
+        : []
+      const places: LandingPlace[] =
+        routes.length > 0
+          ? routes.map((r) => ({
+              id: r.id,
+              name: r.name,
+              cards: landingCards(r.cityIds.filter((id) => cities.some((c) => c.id === id)), r.id),
+            }))
+          : cities.map((c) => ({ id: c.id, name: c.name, cards: landingCards([c.id]) }))
+      return { service, places }
+    }),
     notifications: evaluations.flatMap((e) =>
       e.placements
         .filter((p) => p.surface === 'notification')

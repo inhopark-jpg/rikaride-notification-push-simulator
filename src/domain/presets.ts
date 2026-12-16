@@ -27,7 +27,8 @@ const cities = (...names: string[]) => pick(names.map(cityId))
 const services = (...names: string[]) => pick(names.map(serviceId))
 
 /**
- * 기본 서비스 구성: 한국(인천, 서울), 태국(치앙마이).
+ * 기본 서비스 구성: 한국(인천, 서울, 용인, 화성), 태국(치앙마이).
+ * 용인·화성은 광역 호출버스 노선이 지나는 도시라 광역 호출버스만 제공한다.
  * 자동 저장이 없을 때(처음 실행, Netlify 등 정적 호스팅)의 시작 구성이기도 하다.
  */
 export function baseConfig(): ServiceConfig {
@@ -35,8 +36,10 @@ export function baseConfig(): ServiceConfig {
     [
       '한국',
       [
-        ['인천', ['공항 셔틀', '호출버스']],
-        ['서울', ['전담 기사', '호출버스', '광역 호출버스']],
+        ['인천', ['공항 셔틀', '호출버스', '광역 호출버스']],
+        ['서울', ['전담 기사', '호출버스', '광역 호출버스', '공항 셔틀']],
+        ['용인', ['광역 호출버스']],
+        ['화성', ['광역 호출버스']],
       ],
     ],
     ['태국', [['치앙마이', ['전담 기사']]]],
@@ -57,7 +60,7 @@ export function buildPresets(now: number): Preset[] {
   const publish = (presetId: string, drafts: Partial<NoticeDraft>[]): Notice[] =>
     drafts.map((draft, i) =>
       buildNotice(
-        { ...emptyDraft(now), start: now - DAY, end: now + 7 * DAY, ...draft },
+        { ...emptyDraft(now), start: now - DAY, end: now + 7 * DAY, routes: ALL, ...draft },
         config,
         { id: `${presetId}-${i + 1}`, publishedAt: now - i },
       ),
@@ -94,7 +97,7 @@ export function buildPresets(now: number): Preset[] {
       id: 'incheon-bus',
       label: '인천 호출버스 공지',
       description:
-        '인천만 선택한 한국 사용자입니다. 인천에서 이용 가능한 서비스(공항 셔틀·호출버스)를 모두 지정한 공지는 Ride 탭과 각 서비스 랜딩에, 일부만 지정한 공지는 해당 서비스 랜딩에만 보입니다. 사용자 앱 설정에서 서울도 선택하면 이용 가능한 서비스가 늘어나 그 공지는 Ride 탭에서 빠집니다 (알림 센터에는 1건).',
+        '인천만 선택한 한국 사용자입니다. 인천에서 이용 가능한 서비스(공항 셔틀·호출버스·광역 호출버스)를 모두 지정한 공지는 Ride 탭에만(랜딩에는 중복 표시하지 않음), 일부만 지정한 공지는 해당 서비스 랜딩에만 보입니다. 사용자 앱 설정에서 서울도 선택하면 이용 가능한 서비스가 늘어나 그 공지는 Ride 탭에서 빠지고 각 서비스 랜딩에 보입니다 (알림 센터에는 1건).',
       config,
       user: user({ countryId: countryId('한국'), cityIds: [cityId('인천')] }),
       notices: publish('incheon-bus', [
@@ -107,10 +110,10 @@ export function buildPresets(now: number): Preset[] {
         },
         {
           type: 'mobility',
-          title: '호출버스·공항 셔틀 요금 조정',
+          title: '인천·서울 이동 서비스 요금 조정',
           countries: countries('한국'),
           cities: cities('인천', '서울'),
-          services: services('호출버스', '공항 셔틀'),
+          services: services('호출버스', '공항 셔틀', '광역 호출버스'),
         },
         {
           type: 'mobility',

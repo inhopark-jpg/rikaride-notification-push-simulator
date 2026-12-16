@@ -11,10 +11,15 @@ import {
   normalizeDraft,
   placeholderTitle,
   publishError,
+  routesLocked,
+  routeOptions,
+  selectedRouteServices,
   serviceOptions,
 } from '../domain/publish'
+import { AIRPORT_SHUTTLE, routesOf } from '../domain/routes'
+import type { Route } from '../domain/routes'
 import type { NoticeDraft, ScopeDraft } from '../domain/publish'
-import type { Id, Notice, NoticeType, Scope, ServiceConfig } from '../domain/types'
+import type { Id, Notice, NoticeType, Scope, Service, ServiceConfig } from '../domain/types'
 
 import { inScope } from '../domain/visibility'
 import type { Evaluation } from '../domain/visibility'
@@ -98,6 +103,136 @@ function ScopePicker({
   )
 }
 
+/** 노선형 서비스별 색·아이콘. 노선 선택 컨테이너와 발행 목록에서 서비스를 구분한다 */
+function routeServiceStyle(id: Id) {
+  return id === AIRPORT_SHUTTLE
+    ? { icon: '✈', tag: 'bg-sky-100 text-sky-800', box: 'border-sky-200 bg-sky-50/40' }
+    : { icon: '🚌', tag: 'bg-violet-100 text-violet-800', box: 'border-violet-200 bg-violet-50/40' }
+}
+
+function RouteServiceTag({ service }: { service: Service }) {
+  const style = routeServiceStyle(service.id)
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 text-[13px] font-semibold leading-6 ${style.tag}`}>
+      <span aria-hidden>{style.icon}</span>
+      {service.name}
+    </span>
+  )
+}
+
+/**
+ * 발행 대상 노선. 노선형 서비스(공항 셔틀, 광역 호출버스)를 고르면 나온다.
+ * 서비스마다 색이 다른 묶음으로 나누고, 묶음마다 "모두 선택"을 둔다.
+ * 노선은 발행 대상 도시를 하나라도 지나는 것만 보인다.
+ * 노선을 고르면 발행 대상 도시와 무관하게 그 노선을 탈 수 있는 도시의 이용자에게 보이므로,
+ * 발행 대상 도시 밖의 탑승 도시를 노선 옆에 알려 준다 (도시 선택은 바꾸지 않는다).
+ */
+function RoutePicker({
+  services,
+  options,
+  value,
+  selectedCityIds,
+  cityName,
+  locked,
+  onChange,
+}: {
+  services: Service[]
+  options: Route[]
+  value: ScopeDraft
+  /** 발행 대상 도시 (전체 선택이면 옵션 전체) */
+  selectedCityIds: Id[]
+  cityName: (id: Id) => string | undefined
+  /** 서비스 "전체 + 차후 포함"이라 노선도 전체 + 차후 포함으로 고정 */
+  locked: boolean
+  onChange: (value: ScopeDraft) => void
+}) {
+  const optionIds = options.map((o) => o.id)
+  const future = value.all && value.includeFuture
+  const checkedIds = value.all ? optionIds : value.ids
+  const allChecked = optionIds.length > 0 && optionIds.every((id) => checkedIds.includes(id))
+  const setIds = (ids: Id[]) => onChange({ all: false, includeFuture: false, ids })
+  const toggle = (id: Id) =>
+    setIds(checkedIds.includes(id) ? checkedIds.filter((i) => i !== id) : [...checkedIds, id])
+
+  return (
+    <div className="rounded-lg border border-slate-200 p-2">
+      <div className="flex items-center gap-2 border-b border-slate-100 pb-1.5">
+        <span className="text-[14px] font-semibold text-slate-700">발행 대상 노선</span>
+        <span className="text-[13px] text-slate-400">발행 대상 도시를 지나는 노선</span>
+      </div>
+      <div className="mt-2 space-y-2">
+        {services.map((service) => {
+          const routes = options.filter((r) => r.serviceId === service.id)
+          const ids = routes.map((r) => r.id)
+          const checkedCount = ids.filter((id) => future || checkedIds.includes(id)).length
+          const groupChecked = ids.length > 0 && checkedCount === ids.length
+          return (
+            <section key={service.id} className={`rounded-md border p-2 ${routeServiceStyle(service.id).box}`}>
+              <div className="flex items-center gap-2">
+                <RouteServiceTag service={service} />
+                <span className="text-[13px] text-slate-500">
+                  {checkedCount}/{ids.length}
+                </span>
+                {!future && ids.length > 0 && (
+                  <button
+                    type="button"
+                    className="ml-auto rounded px-1.5 py-0.5 text-[13px] font-medium text-blue-700 hover:bg-blue-50"
+                    onClick={() =>
+                      setIds(
+                        groupChecked
+                          ? checkedIds.filter((id) => !ids.includes(id))
+                          : [...new Set([...checkedIds, ...ids])],
+                      )
+                    }
+                  >
+                    {groupChecked ? '모두 해제' : '모두 선택'}
+                  </button>
+                )}
+              </div>
+              <div className="mt-1.5 flex flex-col gap-1 pl-1">
+                {routes.length === 0 && (
+                  <p className="text-[14px] text-slate-400">발행 대상 도시를 지나는 {service.name} 노선이 없습니다.</p>
+                )}
+                {routes.map((r) => {
+                  const extra = r.cityIds.filter((id) => !selectedCityIds.includes(id)).map(cityName)
+                  return (
+                    <Check
+                      key={r.id}
+                      label={
+                        <>
+                          {r.name}
+                          {extra.length > 0 && (
+                            <span className="text-[13px] text-slate-400">{extra.join('·')} 이용자에게도 노출</span>
+                          )}
+                        </>
+                      }
+                      checked={future || checkedIds.includes(r.id)}
+                      disabled={future}
+                      onChange={() => toggle(r.id)}
+                    />
+                  )
+                })}
+              </div>
+            </section>
+          )
+        })}
+      </div>
+      {/* 잠겼으면(서비스 전체 + 차후 포함) 체크된 채로 비활성화 */}
+      {(locked || future || allChecked) && (
+        <Check
+          className="mt-2 w-full rounded-md bg-amber-50 px-2 py-1.5 !text-[14px] !text-amber-900"
+          label="앞으로 추가되는 노선도 포함"
+          checked={locked || future}
+          disabled={locked}
+          onChange={(on) =>
+            onChange(on ? { all: true, includeFuture: true, ids: optionIds } : { all: false, includeFuture: false, ids: optionIds })
+          }
+        />
+      )}
+    </div>
+  )
+}
+
 /** 발행 scope를 배지로 나열 */
 function ScopeBadges({ scope, nameOf }: { scope: Scope; nameOf: (id: Id) => string | undefined }) {
   // 차후 포함이면 "전체", 아니면 발행 시점에 대상이 된 항목 이름
@@ -149,8 +284,6 @@ export function AdminColumn({
   const [editing, setEditing] = useState<Notice | null>(null)
   // 미리보기와 발행 공지가 같은 id를 쓰도록 미리 정해 둔다 (읽음·닫기 상태가 이어짐)
   const [draftId, setDraftId] = useState(() => crypto.randomUUID())
-  /** 조건이 덜 채워진 채로 발행을 눌렀는지 */
-  const [tried, setTried] = useState(false)
   /** 공지 발행 양식이 열려 있는지 ("+ 공지 발행" 또는 "수정"으로 연다) */
   const [formOpen, setFormOpen] = useState(false)
   const formRef = useRef<HTMLDivElement>(null)
@@ -168,12 +301,19 @@ export function AdminColumn({
   const countryName = (id: Id) => config.countries.find((c) => c.id === id)?.name
   const cityName = (id: Id) => config.cities.find((c) => c.id === id)?.name
   const serviceName = (id: Id) => config.services.find((s) => s.id === id)?.name
+  const allRoutes = routesOf(config)
+  const routeName = (id: Id) => {
+    const route = allRoutes.find((r) => r.id === id)
+    return route && `${serviceName(route.serviceId) ?? ''} · ${route.name}`
+  }
 
   const cityOpts = cityOptions(config, draft.countries)
   const serviceOpts = serviceOptions(config, draft.countries, draft.cities)
+  const routeServices = selectedRouteServices(config, draft)
+  const routeOpts = routeOptions(config, draft.countries, draft.cities, draft.services)
   // 차후 추가까지 포함한 전체 선택이면 어떤 사용자에게든 서비스 전체 공지
   const serviceWide = draft.services.all && draft.services.includeFuture
-  const error = server ? publishError(draft) : '"서비스 설정 변경"에서 국가를 먼저 추가하세요'
+  const error = server ? publishError(draft, config) : '"서비스 설정 변경"에서 국가를 먼저 추가하세요'
   /** 설정한 국가에 발행된 공지만 목록에 보여준다 */
   const serverEvaluations = server ? evaluations.filter((e) => inScope(e.notice.countries, server.id)) : []
   // 제목을 비우면 기본 제목이 쓰이므로 그 길이로 센다
@@ -199,31 +339,25 @@ export function AdminColumn({
   }, [formOpen, editing])
 
   const submit = () => {
-    if (error) {
-      setTried(true)
-      return
-    }
+    if (error) return
     onSave({ ...preview, publishedAt: editing?.publishedAt ?? Date.now() })
     closeForm()
   }
 
   const openNew = () => {
     setEditing(null)
-    setTried(false)
     setDraftId(crypto.randomUUID())
     setRawDraft(emptyDraft(now))
     setFormOpen(true)
   }
 
   const startEdit = (notice: Notice) => {
-    setTried(false)
     setEditing(notice)
     setRawDraft(draftFromNotice(notice))
     setFormOpen(true)
   }
 
   const closeForm = () => {
-    setTried(false)
     setEditing(null)
     setFormOpen(false)
   }
@@ -305,6 +439,14 @@ export function AdminColumn({
                     <dt className="leading-6 text-slate-400">서비스</dt>
                     <dd>
                       <ScopeBadges scope={notice.services} nameOf={serviceName} />
+                    </dd>
+                  </>
+                )}
+                {notice.routes && (notice.routes.all || notice.routes.ids.length > 0) && (
+                  <>
+                    <dt className="leading-6 text-slate-400">노선</dt>
+                    <dd>
+                      <ScopeBadges scope={notice.routes} nameOf={routeName} />
                     </dd>
                   </>
                 )}
@@ -430,6 +572,17 @@ export function AdminColumn({
                     emptyText="선택한 도시에서 제공되는 서비스가 없습니다."
                   />
                 )}
+                {hasCities && routeServices.length > 0 && (
+                  <RoutePicker
+                    services={routeServices}
+                    options={routeOpts}
+                    value={draft.routes}
+                    selectedCityIds={draft.cities.all ? cityOpts.map((c) => c.id) : draft.cities.ids}
+                    cityName={cityName}
+                    locked={routesLocked(draft)}
+                    onChange={(routes) => update({ routes })}
+                  />
+                )}
                 {hasCities && (draft.services.all || draft.services.ids.length > 0) && (
                   <p
                     className={`rounded-md px-2 py-1.5 text-[14px] leading-5 ${
@@ -437,22 +590,23 @@ export function AdminColumn({
                     }`}
                   >
                     {serviceWide
-                      ? '"서비스 전체" 공지 → Ride 탭과 각 서비스 랜딩에 노출'
-                      : '각 서비스 랜딩에 노출. 사용자가 선택한 도시에서 이용 가능한 서비스를 모두 포함하면 Ride 탭에도 노출'}
+                      ? '"서비스 전체" 공지 → Ride 탭에 노출 (서비스 랜딩에는 중복 표시하지 않음)'
+                      : '각 서비스 랜딩에 노출. 사용자가 선택한 도시에서 이용 가능한 서비스를 모두 포함하면 랜딩 대신 Ride 탭에 노출 (공항 셔틀·광역 호출버스는 그 도시의 노선까지 모두 포함해야 함). 전담 기사는 랜딩이 없어 Ride 탭에 노출'}
                   </p>
                 )}
               </>
             )}
 
             <div className="flex items-center gap-2">
-              <Button variant="primary" size="lg" className="flex-1" onClick={submit}>
+              <Button variant="primary" size="lg" className="flex-1" disabled={!!error} onClick={submit}>
                 {editing ? '수정 저장' : '발행'}
               </Button>
               <Button size="lg" onClick={closeForm}>
                 취소
               </Button>
             </div>
-            {error && <p className={`text-[14px] ${tried ? 'font-medium text-red-600' : 'text-slate-500'}`}>{error}</p>}
+            {/* 발행 버튼이 비활성인 이유 */}
+            {error && <p className="text-[14px] text-slate-500">{error}</p>}
         </div>
       ) : (
         <Button variant="primary" size="lg" className="w-full" disabled={!server} onClick={openNew}>

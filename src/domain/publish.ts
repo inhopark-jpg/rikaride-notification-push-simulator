@@ -1,6 +1,8 @@
 /**
  * 어드민 발행 폼(draft) → 공지(Notice) 변환과 scope 계층 의존 계산. 순수 함수만 둔다.
  */
+import { ROUTE_SERVICE_IDS, routesOf } from './routes'
+import type { Route } from './routes'
 import type { City, Id, Notice, NoticeType, Scope, Service, ServiceConfig } from './types'
 
 export interface ScopeDraft {
@@ -19,6 +21,8 @@ export interface NoticeDraft {
   countries: ScopeDraft
   cities: ScopeDraft
   services: ScopeDraft
+  /** 노선형 서비스(공항 셔틀, 광역 호출버스)를 고른 경우만 */
+  routes: ScopeDraft
 }
 
 export const TYPE_LABEL: Record<NoticeType, string> = {
@@ -43,6 +47,7 @@ export function emptyDraft(now: number, type: NoticeType = 'app'): NoticeDraft {
     countries: emptyScope(),
     cities: emptyScope(),
     services: emptyScope(),
+    routes: emptyScope(),
   }
 }
 
@@ -65,6 +70,45 @@ export function serviceOptions(
   return config.services.filter((s) => offered.has(s.id))
 }
 
+/** 선택된 서비스 id (전체 선택이면 지금 옵션 전체) */
+function selectedServiceIds(config: ServiceConfig, countries: ScopeDraft, cities: ScopeDraft, services: ScopeDraft): Id[] {
+  return services.all ? serviceOptions(config, countries, cities).map((s) => s.id) : services.ids
+}
+
+/**
+ * 서비스·도시 선택에 따라 좁혀진 노선 옵션.
+ * 선택한 노선형 서비스의 노선 중, 선택한 도시를 하나라도 지나는 노선 (예: 인천만 골라도 "인천 ↔ 서울")
+ */
+export function routeOptions(
+  config: ServiceConfig,
+  countries: ScopeDraft,
+  cities: ScopeDraft,
+  services: ScopeDraft,
+): Route[] {
+  const cityIds = new Set(
+    cityOptions(config, countries)
+      .filter((c) => cities.all || cities.ids.includes(c.id))
+      .map((c) => c.id),
+  )
+  const serviceIds = selectedServiceIds(config, countries, cities, services)
+  return routesOf(config).filter(
+    (r) => serviceIds.includes(r.serviceId) && r.cityIds.some((id) => cityIds.has(id)),
+  )
+}
+
+/** 선택한 서비스 중 노선형 서비스 (노선 선택 컨테이너를 보여줄지) */
+export function selectedRouteServices(config: ServiceConfig, draft: NoticeDraft): Service[] {
+  const ids = selectedServiceIds(config, draft.countries, draft.cities, draft.services)
+  return ROUTE_SERVICE_IDS.filter((id) => ids.includes(id)).flatMap(
+    (id) => config.services.find((s) => s.id === id) ?? [],
+  )
+}
+
+/** 서비스가 "전체 + 차후 포함"이라 노선 선택이 "전체 + 차후 포함"으로 잠겼는지 */
+export function routesLocked(draft: Pick<NoticeDraft, 'services'>): boolean {
+  return draft.services.all && draft.services.includeFuture
+}
+
 /** 상위 scope나 구성이 바뀌어 더는 선택할 수 없는 항목을 하위 scope에서 제거한다 */
 export function normalizeDraft(draft: NoticeDraft, config: ServiceConfig): NoticeDraft {
   const keep = (scope: ScopeDraft, optionIds: Id[]): ScopeDraft => ({
@@ -84,17 +128,32 @@ export function normalizeDraft(draft: NoticeDraft, config: ServiceConfig): Notic
     draft.services,
     serviceOptions(config, countries, cities).map((s) => s.id),
   )
-  return { ...draft, countries, cities, services }
+  const routeIds = routeOptions(config, countries, cities, services).map((r) => r.id)
+  // 서비스를 "전체 + 차후 포함"으로 고르면 노선도 "전체 + 차후 포함"으로 잠근다 (서비스 전체 공지는 모든 노선에)
+  const routes = routesLocked({ ...draft, services })
+    ? { all: true, includeFuture: true, ids: routeIds }
+    : keep(draft.routes ?? emptyScope(), routeIds)
+  return { ...draft, countries, cities, services, routes }
 }
 
 /** 발행할 수 없으면 이유를, 가능하면 null을 반환 */
-export function publishError(draft: NoticeDraft): string | null {
+export function publishError(draft: NoticeDraft, config: ServiceConfig): string | null {
   const empty = (s: ScopeDraft) => !s.all && s.ids.length === 0
   if (draft.end < draft.start) return '게시 종료가 시작보다 빠릅니다'
   if (empty(draft.countries)) return '발행 대상 국가를 선택하세요'
   if (draft.type === 'mobility') {
     if (empty(draft.cities)) return '발행 대상 도시를 선택하세요'
     if (empty(draft.services)) return '발행 대상 서비스를 선택하세요'
+    // 노선형 서비스마다 노선을 하나 이상 골라야 한다 (그 서비스의 노선이 있을 때)
+    const options = routeOptions(config, draft.countries, draft.cities, draft.services)
+    // 노선이 전체 + 차후 포함으로 잠겼으면 고를 필요가 없다
+    if (routesLocked(draft)) return null
+    for (const service of selectedRouteServices(config, draft)) {
+      const ids = options.filter((r) => r.serviceId === service.id).map((r) => r.id)
+      if (ids.length > 0 && !draft.routes.all && !ids.some((id) => draft.routes.ids.includes(id))) {
+        return `발행 대상 ${service.name} 노선을 선택하세요`
+      }
+    }
   }
   return null
 }
@@ -137,6 +196,13 @@ export function buildNotice(
       draft.services,
       svcOptions.map((s) => s.id),
     )
+    // 노선도 도시·서비스처럼 고른 노선에만 보인다. 아무것도 고르지 않으면 어느 노선에도 보이지 않는다
+    if (selectedRouteServices(config, draft).length > 0) {
+      notice.routes = snapshot(
+        draft.routes,
+        routeOptions(config, draft.countries, draft.cities, draft.services).map((r) => r.id),
+      )
+    }
   }
   return notice
 }
@@ -155,6 +221,7 @@ export function draftFromNotice(notice: Notice): NoticeDraft {
     countries: toDraft(notice.countries),
     cities: toDraft(notice.cities),
     services: toDraft(notice.services),
+    routes: toDraft(notice.routes),
   }
 }
 

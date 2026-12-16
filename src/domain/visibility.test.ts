@@ -32,7 +32,7 @@ const sv = (...names: string[]) => pick(names.map(serviceId))
 let seq = 0
 function publish(draft: Partial<NoticeDraft>, at: ServiceConfig = config): Notice {
   seq += 1
-  return buildNotice({ ...emptyDraft(NOW), start: NOW - DAY, end: NOW + DAY, ...draft }, at, {
+  return buildNotice({ ...emptyDraft(NOW), start: NOW - DAY, end: NOW + DAY, routes: ALL, ...draft }, at, {
     id: `n${seq}`,
     publishedAt: seq,
   })
@@ -49,9 +49,6 @@ function user(partial: Partial<UserState> = {}): UserState {
     ...partial,
   }
 }
-
-/** 서비스 랜딩 노출 위치 표기 */
-const landings = (...names: string[]) => names.map((n) => `landing:${serviceId(n)}`)
 
 const surfaces = (n: Notice, u: UserState, c: ServiceConfig = config) =>
   evaluateNotice(n, c, u).placements.map((p) =>
@@ -131,15 +128,40 @@ describe('이동 서비스 공지: 노출 위치', () => {
       type: 'mobility',
       countries: co('한국'),
       cities: ci('서울'),
-      services: sv('호출버스', '전담 기사'),
+      services: sv('호출버스', '광역 호출버스'),
     })
     expect(surfaces(multi, user({ cityIds: [cityId('서울')] }))).toEqual([
       `landing:${serviceId('호출버스')}`,
-      `landing:${serviceId('전담 기사')}`,
+      `landing:${serviceId('광역 호출버스')}`,
       'notification',
     ])
     const view = evaluateAll([multi], config, user({ cityIds: [cityId('서울')] }))
     expect(view.notifications).toHaveLength(1)
+  })
+
+  describe('랜딩 화면이 없는 전담 기사', () => {
+    const seoulUser = user({ cityIds: [cityId('서울')] })
+
+    it('전담 기사 공지는 랜딩 대신 Ride 탭', () => {
+      const notice = publish({ type: 'mobility', countries: co('한국'), cities: ci('서울'), services: sv('전담 기사') })
+      expect(surfaces(notice, seoulUser)).toEqual(['ride', 'notification'])
+    })
+
+    it('다른 서비스와 함께 지정하면 Ride 탭에 뜨므로 다른 서비스 랜딩에는 중복 표시하지 않는다', () => {
+      const notice = publish({
+        type: 'mobility',
+        countries: co('한국'),
+        cities: ci('서울'),
+        services: sv('호출버스', '전담 기사'),
+      })
+      expect(surfaces(notice, seoulUser)).toEqual(['ride', 'notification'])
+    })
+
+    it('전담 기사 랜딩은 그리지 않는다 (Ride 탭 CTA는 그대로)', () => {
+      const view = evaluateAll([], config, seoulUser)
+      expect(view.ctaServices.map((s) => s.name)).toContain('전담 기사')
+      expect(view.landings.map((l) => l.service.name)).not.toContain('전담 기사')
+    })
   })
 
   it('도시를 선택하지 않으면 미노출', () => {
@@ -178,14 +200,10 @@ describe('이동 서비스 공지: 노출 위치', () => {
 describe('이동 서비스 공지: 서비스 전체 판정', () => {
   const seoul = user({ cityIds: [cityId('서울')] })
 
-  it('"전체 선택" 체크 → Ride 탭 + 각 서비스 랜딩', () => {
+  it('"전체 선택" 체크 → Ride 탭 (랜딩에는 중복 표시하지 않음)', () => {
     const notice = publish({ type: 'mobility', countries: co('한국'), cities: ci('서울'), services: ALL })
     expect(isServiceWide(notice, config, seoul)).toBe(true)
-    expect(surfaces(notice, seoul)).toEqual([
-      'ride',
-      ...landings('호출버스', '광역 호출버스', '전담 기사', '공항 셔틀'),
-      'notification',
-    ])
+    expect(surfaces(notice, seoul)).toEqual(['ride', 'notification'])
   })
 
   it('사용자가 이용 가능한 서비스를 전부 포함하면 개별 선택이어도 서비스 전체', () => {
@@ -197,14 +215,14 @@ describe('이동 서비스 공지: 서비스 전체 판정', () => {
     })
     const busan = user({ cityIds: [cityId('부산')] })
     expect(isServiceWide(notice, config, busan)).toBe(true)
-    expect(surfaces(notice, busan)).toEqual(['ride', ...landings('호출버스', '공항 셔틀'), 'notification'])
+    expect(surfaces(notice, busan)).toEqual(['ride', 'notification'])
   })
 
   it('기준은 사용자가 선택한 도시: 대상 도시에 서비스가 하나뿐이어도 다른 도시를 함께 선택하면 랜딩', () => {
     // 인천은 공항 셔틀만 제공
     const notice = publish({ type: 'mobility', countries: co('한국'), cities: ci('인천'), services: sv('공항 셔틀') })
     const incheon = user({ cityIds: [cityId('인천')] })
-    expect(surfaces(notice, incheon)).toEqual(['ride', ...landings('공항 셔틀'), 'notification'])
+    expect(surfaces(notice, incheon)).toEqual(['ride', 'notification'])
 
     // 부산(호출버스도 제공)을 함께 선택하면 공항 셔틀이 일부 서비스가 되어 랜딩으로
     const both = user({ cityIds: [cityId('인천'), cityId('부산')] })
@@ -212,13 +230,16 @@ describe('이동 서비스 공지: 서비스 전체 판정', () => {
     const v = evaluateAll([notice], config, both)
     expect(v.ride).toHaveLength(0)
     const shuttle = v.landings.find((l) => l.service.id === serviceId('공항 셔틀'))!
-    expect(shuttle.cities.map((c) => [c.city.name, c.cards.length])).toEqual([
-      ['부산', 0],
-      ['인천', 1],
+    // 공항 셔틀은 도시 대신 선택한 도시(인천)를 지나는 노선마다 지도 버튼이 있다
+    expect(shuttle.places.map((c) => [c.name, c.cards.length])).toEqual([
+      ['인천공항 ↔ 송도', 1],
+      ['인천공항 ↔ 강남', 1],
+      // 부산도 공항 셔틀을 제공해 예시 노선이 생긴다. 인천공항 쪽이 인천이라 인천 대상 공지의 노선 선택지에도 들어간다
+      ['인천공항 ↔ 부산', 1],
     ])
   })
 
-  it('중요 공지는 특정 서비스 지정이어도 Ride 탭과 해당 랜딩에 모두 노출', () => {
+  it('중요 공지는 특정 서비스 지정이어도 Ride 탭에 노출 (랜딩에는 중복 표시하지 않음)', () => {
     const notice = publish({
       type: 'mobility',
       important: true,
@@ -226,11 +247,7 @@ describe('이동 서비스 공지: 서비스 전체 판정', () => {
       cities: ci('서울'),
       services: sv('호출버스'),
     })
-    expect(surfaces(notice, seoul)).toEqual([
-      'ride',
-      `landing:${serviceId('호출버스')}`,
-      'notification',
-    ])
+    expect(surfaces(notice, seoul)).toEqual(['ride', 'notification'])
     // 사용자에게 유효하지 않으면(도시 미선택) Ride 탭에도 없다
     expect(surfaces(notice, user())).toEqual([])
   })
@@ -244,7 +261,7 @@ describe('이동 서비스 공지: 서비스 전체 판정', () => {
     })
     const v = evaluateAll([notice], config, user({ cityIds: [cityId('서울'), cityId('부산')] }))
     const bus = v.landings.find((l) => l.service.id === serviceId('호출버스'))!
-    expect(bus.cities.map((c) => [c.city.name, c.cards.length])).toEqual([
+    expect(bus.places.map((c) => [c.name, c.cards.length])).toEqual([
       ['서울', 0],
       ['부산', 1],
     ])
@@ -268,7 +285,7 @@ describe('이동 서비스 공지: 서비스 전체 판정', () => {
   it('전체 선택(차후 미포함): 신규 서비스가 추가되면 Ride 탭에서 빠지고 기존 서비스 랜딩에만', () => {
     const notice = publish({ type: 'mobility', countries: co('한국'), cities: ci('부산'), services: ALL })
     const busan = user({ cityIds: [cityId('부산')] })
-    expect(surfaces(notice, busan)).toEqual(['ride', ...landings('호출버스', '공항 셔틀'), 'notification'])
+    expect(surfaces(notice, busan)).toEqual(['ride', 'notification'])
 
     const later = addService(config, '관광 택시', true)
     expect(isServiceWide(notice, later, busan)).toBe(false)
@@ -290,11 +307,7 @@ describe('이동 서비스 공지: 서비스 전체 판정', () => {
       services: ALL_FUTURE,
     })
     const later = addService(config, '관광 택시', true)
-    expect(surfaces(notice, user({ cityIds: [cityId('부산')] }), later)).toEqual([
-      'ride',
-      ...landings('호출버스', '공항 셔틀', '관광 택시'),
-      'notification',
-    ])
+    expect(surfaces(notice, user({ cityIds: [cityId('부산')] }), later)).toEqual(['ride', 'notification'])
   })
 
   it('전부 개별 선택한 공지도 신규 서비스가 추가되면 랜딩으로 바뀐다', () => {
@@ -322,11 +335,7 @@ describe('이동 서비스 공지: 서비스 전체 판정', () => {
         c.id === cityId('서울') ? { ...c, serviceIds: [...c.serviceIds, serviceId('관광 택시')] } : c,
       ),
     }
-    expect(surfaces(notice, user({ cityIds: [cityId('부산')] }), later)).toEqual([
-      'ride',
-      ...landings('호출버스', '공항 셔틀'),
-      'notification',
-    ])
+    expect(surfaces(notice, user({ cityIds: [cityId('부산')] }), later)).toEqual(['ride', 'notification'])
   })
 })
 
@@ -351,7 +360,7 @@ describe('전체 선택 + 차후 추가 포함', () => {
 
     const later = addCity(config, countryId('한국'), '대구', [serviceId('호출버스')])
     const daegu = user({ cityIds: [cityId('대구')] })
-    expect(surfaces(future, daegu, later)).toEqual(['ride', ...landings('호출버스'), 'notification'])
+    expect(surfaces(future, daegu, later)).toEqual(['ride', 'notification'])
     expect(surfaces(snapshot, daegu, later)).toEqual([])
   })
 
@@ -363,7 +372,7 @@ describe('전체 선택 + 차후 추가 포함', () => {
     let later = addService(config, '관광 택시')
     later = addCity(later, countryId('한국'), '제주', [serviceId('관광 택시')])
     const jeju = user({ cityIds: [cityId('제주')] })
-    expect(surfaces(future, jeju, later)).toEqual(['ride', ...landings('관광 택시'), 'notification'])
+    expect(surfaces(future, jeju, later)).toEqual(['ride', 'notification'])
     expect(evaluateNotice(snapshot, later, jeju).hiddenReasons).toEqual([
       '선택한 도시(제주)에 해당 서비스 미제공',
     ])
@@ -539,9 +548,9 @@ describe('중요 이동 서비스 공지: 예약/이용자의 Ride 탭', () => {
     expect(view.ride).toHaveLength(1)
   })
 
-  it('선택한 도시로도 대상이면 랜딩에도 표시되고 Ride 탭은 중복되지 않음', () => {
+  it('선택한 도시로도 대상이어도 Ride 탭 하나에만 표시', () => {
     const u = user({ cityIds: [cityId('서울')], reservations: [current] })
-    expect(surfaces(notice, u)).toEqual(['ride', ...landings('호출버스'), 'notification'])
+    expect(surfaces(notice, u)).toEqual(['ride', 'notification'])
   })
 
   it('예약으로만 보이는 알림은 예약한 도시·서비스 배지를 붙인다', () => {
@@ -571,6 +580,8 @@ describe('알림 센터', () => {
       countries: co('한국'),
       cities: ci('인천', '부산'),
       services: sv('호출버스', '공항 셔틀'),
+      // 서울에서 탈 수 있는 인천공항 ↔ 강남 노선은 고르지 않는다 (고르면 서울도 대상이 된다)
+      routes: pick(['rt-sv-공항 셔틀-인천공항 ↔ 송도']),
     })
     // 서울도 선택해서 이용 가능한 서비스가 더 많다 → 서비스 전체가 아니므로 서비스 배지가 붙는다
     const e = evaluateNotice(
@@ -656,7 +667,7 @@ describe('알림 센터에서 읽음 = 더 이상 표시 안 함', () => {
     const seoul = user({ cityIds: [cityId('서울')], readNoticeIds: [n.id] })
     const v = evaluateAll([n], config, seoul)
     expect(v.ride).toHaveLength(0)
-    expect(v.landings.flatMap((l) => l.cities.flatMap((c) => c.cards))).toHaveLength(0)
+    expect(v.landings.flatMap((l) => l.places.flatMap((c) => c.cards))).toHaveLength(0)
     expect(v.notifications).toHaveLength(1)
   })
 })
@@ -703,13 +714,15 @@ describe('프리셋 시나리오', () => {
     expect(v.hidden).toHaveLength(2)
   })
 
-  it('인천 호출버스 공지: 인천 서비스를 모두 지정한 공지는 Ride 탭 + 랜딩, 일부만 지정한 공지는 랜딩만', () => {
+  it('인천 호출버스 공지: 인천 서비스를 모두 지정한 공지는 Ride 탭만, 일부만 지정한 공지는 랜딩만', () => {
     const v = view('incheon-bus')
-    expect(v.ride.map((c) => c.notice.title)).toEqual(['호출버스·공항 셔틀 요금 조정'])
+    expect(v.ride.map((c) => c.notice.title)).toEqual(['인천·서울 이동 서비스 요금 조정'])
     const landing = (name: string) =>
-      v.landings.find((l) => l.service.name === name)?.cities[0]?.cards.map((c) => c.notice.title)
-    expect(landing('호출버스')).toEqual(['인천 호출버스 운행 시간 변경', '호출버스·공항 셔틀 요금 조정'])
-    expect(landing('공항 셔틀')).toEqual(['호출버스·공항 셔틀 요금 조정'])
+      v.landings.find((l) => l.service.name === name)?.places[0]?.cards.map((c) => c.notice.title)
+    // Ride 탭에 뜬 공지는 랜딩에 다시 띄우지 않는다
+    expect(landing('호출버스')).toEqual(['인천 호출버스 운행 시간 변경'])
+    expect(landing('공항 셔틀')).toEqual([])
+    expect(landing('광역 호출버스')).toEqual([])
     expect(v.notifications).toHaveLength(2)
     expect(v.hidden.map((e) => e.hiddenReasons[0])).toEqual([
       '선택한 도시(인천)가 도시 scope에 없음',

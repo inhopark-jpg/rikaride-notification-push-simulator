@@ -102,6 +102,20 @@ export function Phone({ zoom, children }: { zoom: number; children: ReactNode })
   )
 }
 
+/** 운영 서비스에 없는 화면 자리. 휴대폰과 같은 크기의 점선 프레임에 안내 문구만 둔다 */
+export function EmptyPhone({ zoom, children }: { zoom: number; children: ReactNode }) {
+  return (
+    <div style={{ zoom }} className="shrink-0">
+      <div
+        style={{ width: PHONE_WIDTH, height: PHONE_HEIGHT }}
+        className="flex flex-col items-center justify-center gap-2 rounded-[48px] border-2 border-dashed border-slate-300 px-10 text-center"
+      >
+        {children}
+      </div>
+    </div>
+  )
+}
+
 function Bell({ unread }: { unread: boolean }) {
   return (
     <span className="relative">
@@ -460,13 +474,13 @@ export function NotificationScreen({
 // ── 서비스 랜딩 ────────────────────────────────────────────
 
 function MapArea({
-  cities,
-  city,
-  onSelectCity,
+  places,
+  selectedId,
+  onSelect,
 }: {
-  cities: City[]
-  city?: City
-  onSelectCity: (cityId: string) => void
+  places: { id: string; name: string }[]
+  selectedId?: string
+  onSelect: (placeId: string) => void
 }) {
   return (
     <div className="relative min-h-0 flex-1 bg-[#f1f3f5] [background-image:radial-gradient(#dde1e6_1.5px,transparent_1.5px)] [background-size:16px_16px]"
@@ -474,19 +488,19 @@ function MapArea({
       <span className="absolute left-5 top-[56px] flex size-12 items-center justify-center rounded-full bg-white shadow-[0_2px_10px_rgba(15,23,42,0.08)]">
         <ArrowLeft size={24} />
       </span>
-      {/* 지도를 드래그해 다른 도시로 옮기는 동작을 대신하는 가상 컨트롤 */}
+      {/* 지도를 드래그해 다른 도시(노선형 서비스는 노선)로 옮기는 동작을 대신하는 가상 컨트롤 */}
       <div className="absolute inset-x-0 top-[54%] flex -translate-y-1/2 flex-wrap justify-center gap-2 px-6">
-        {cities.map((c) => (
+        {places.map((c) => (
           <button
             key={c.id}
             type="button"
-            onClick={() => onSelectCity(c.id)}
+            onClick={() => onSelect(c.id)}
             className={`inline-flex h-12 items-center gap-1.5 rounded-full px-5 text-[17px] font-semibold shadow-[0_4px_14px_rgba(15,23,42,0.12)] ${
-              c.id === city?.id ? 'bg-[#202325] text-white' : 'bg-white text-[#121619] hover:bg-slate-50'
+              c.id === selectedId ? 'bg-[#202325] text-white' : 'bg-white text-[#121619] hover:bg-slate-50'
             }`}
           >
             <LocationFilled size={20} />
-            {c.name} 보기
+            {c.name}
           </button>
         ))}
       </div>
@@ -499,27 +513,24 @@ function MapArea({
 
 export function LandingScreen({
   service,
-  cities,
-  city,
-  onSelectCity,
+  places,
+  selectedId,
+  onSelect,
   cards,
   onClose,
 }: {
   service: Service
-  cities: City[]
-  city?: City
-  onSelectCity: (cityId: string) => void
+  /** 지도 위 지역 선택 버튼: 도시, 노선형 서비스는 노선 */
+  places: { id: string; name: string }[]
+  selectedId?: string
+  onSelect: (placeId: string) => void
   cards: Card[]
   onClose: (noticeId: string) => void
 }) {
   const route = ROUTE_LAYOUT.has(service.name)
   return (
     <div className="flex h-full flex-col">
-      <MapArea
-        cities={cities}
-        city={city}
-        onSelectCity={onSelectCity}
-      />
+      <MapArea places={places} selectedId={selectedId} onSelect={onSelect} />
       {/* 바텀시트는 내용만큼만: 입력칸 바로 아래에 버튼 */}
       <div className="relative -mt-8 flex shrink-0 flex-col rounded-t-[32px] bg-white pt-7 shadow-[0_-4px_20px_rgba(15,23,42,0.06)]">
         <NoticeCarousel cards={cards} onClose={onClose} className="mb-5" />
@@ -600,7 +611,8 @@ function GhostCheckbox({ checked, onChange, label }: { checked: boolean; onChang
  * 중요 공지 바텀시트 (Figma SSoT 기준).
  * - 여러 건이면 상단에 "현재 / 총" 표시. "이전"은 첫 슬라이드에서 비활성, "확인"은 다음 슬라이드로 넘기고
  *   마지막 슬라이드에서 시트를 닫는다. 1건이면 "확인"으로 바로 닫는다. (화살표·스와이프 없음)
- * - "이 공지 다시 보지 않기"는 공지마다 따로 체크하고, 시트를 닫을 때 체크한 공지에만 적용한다.
+ * - "이 공지 다시 보지 않기"는 시트에 뜬 중요 공지 전체에 대한 체크 하나다. 어느 슬라이드에서 체크해도
+ *   다른 슬라이드에서 체크된 채로 보이고, 시트를 닫을 때 시트에 뜬 공지 모두에 적용한다.
  * - 내용이 다 보이지 않을 때 아래로 스크롤하면 시트가 먼저 펼쳐진 뒤 그 안에서 스크롤된다.
  */
 function PopupSheet({
@@ -612,7 +624,8 @@ function PopupSheet({
 }) {
   const zoom = useContext(ZoomContext)
   const [index, setIndex] = useState(0)
-  const [checked, setChecked] = useState<string[]>([])
+  /** 시트 전체에 대한 "다시 보지 않기" (공지마다 따로 체크하지 않는다) */
+  const [dontShowAgain, setDontShowAgain] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
   const dragStart = useRef<number | null>(null)
@@ -716,7 +729,7 @@ function PopupSheet({
           <button
             type="button"
             className="h-12 flex-1 rounded-full bg-black text-[16px] font-semibold text-white hover:bg-[#202325]"
-            onClick={() => (last ? onConfirm(checked) : go(index + 1))}
+            onClick={() => (last ? onConfirm(dontShowAgain ? items.map((i) => i.notice.id) : []) : go(index + 1))}
           >
             확인
           </button>
@@ -724,10 +737,8 @@ function PopupSheet({
         <div className="mt-2 flex">
           <GhostCheckbox
             label="이 공지 다시 보지 않기"
-            checked={checked.includes(notice.id)}
-            onChange={(on) =>
-              setChecked(on ? [...checked, notice.id] : checked.filter((id) => id !== notice.id))
-            }
+            checked={dontShowAgain}
+            onChange={setDontShowAgain}
           />
         </div>
       </div>
@@ -746,7 +757,7 @@ export function PopupScreen({
   background: ReactNode
   /** 지금 떠 있는 팝업들. 비어 있으면 표출 없음 */
   items: PopupItem[]
-  /** 확인: 이번 실행에서 시트를 닫고, 체크한 공지는 다시 보지 않기 */
+  /** 확인: 이번 실행에서 시트를 닫고, "다시 보지 않기"를 체크했으면 시트에 뜬 공지 모두 다시 보지 않기 */
   onConfirm: (dismissIds: string[]) => void
   onRelaunch: () => void
   closedAll: boolean

@@ -10,12 +10,18 @@ export const countryId = (name: string): Id => `co-${name}`
 export const cityId = (name: string): Id => `ci-${name}`
 export const serviceId = (name: string): Id => `sv-${name}`
 
+/**
+ * 운영 서비스에 랜딩 화면이 없는 서비스. 이 서비스의 랜딩에 갈 공지는 대신 Ride 탭에 표시한다.
+ */
+export const NO_LANDING_SERVICE_IDS: Id[] = [serviceId('전담 기사')]
+export const hasLanding = (id: Id) => !NO_LANDING_SERVICE_IDS.includes(id)
+
 // ── 목업 풀 ────────────────────────────────────────────────
 export const BASE_SERVICES = ['호출버스', '광역 호출버스', '전담 기사', '공항 셔틀']
 const EXTRA_SERVICES = ['관광 택시', '심야 셔틀', '수상 택시']
 
 const COUNTRY_POOL: { name: string; cities: string[] }[] = [
-  { name: '한국', cities: ['서울', '부산', '인천', '대구', '제주'] },
+  { name: '한국', cities: ['서울', '부산', '인천', '용인', '화성', '대구', '제주'] },
   { name: '일본', cities: ['도쿄', '오사카', '후쿠오카', '삿포로'] },
   { name: '태국', cities: ['방콕', '치앙마이', '푸켓'] },
   { name: '베트남', cities: ['하노이', '호치민', '다낭'] },

@@ -59,6 +59,8 @@ export interface Notice {
   cities?: Scope
   /** 이동 서비스 공지만. "서비스 전체" 여부는 저장하지 않고 판정 시점에 계산한다. */
   services?: Scope
+  /** 이동 서비스 공지 중 노선형 서비스(공항 셔틀, 광역 호출버스)를 고른 경우만. 노선 id는 domain/routes.ts */
+  routes?: Scope
 }
 
 // ── 가상 사용자 ────────────────────────────────────────────
